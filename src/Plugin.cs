@@ -8,7 +8,7 @@ namespace MWDoF
     {
         public const string PluginGuid = "com.fordg.mwdof";
         public const string PluginName = "MW2019 Depth of Field";
-        public const string PluginVersion = "2.1.0";
+        public const string PluginVersion = "2.1.1";
 
         private MWDofConfig _config;
         private GameObject _hostGo;
