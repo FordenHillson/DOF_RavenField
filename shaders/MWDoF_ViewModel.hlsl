@@ -522,5 +522,46 @@ void CS_VmComposite(uint3 tid : SV_DispatchThreadID)
         finalRgb = border ? lerp(gridCol, float3(1.0, 1.0, 1.0), 0.18) : gridCol;
     }
 
-    gVmFinalOut[tid.xy] = float4(SanitizeColor(finalRgb), 1.0);
+    float3 outCol = SanitizeColor(finalRgb);
+    if (fmod(floor(gFlags * 0.5), 2.0) > 0.5)
+    {
+        outCol = LinearToSRGB(outCol);
+    }
+    gVmFinalOut[tid.xy] = float4(outCol, 1.0);
+}
+
+// --- PASS 8A: MSAA Depth Resolve (Subsample 0 -> Single-Sample R32_FLOAT) ---
+Texture2DMS<float>  gVmDepthMsIn        : register(t0);
+RWTexture2D<float>  gVmDepthResolvedOut : register(u0);
+
+[numthreads(8, 8, 1)]
+void CS_VmResolveDepthMS(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= gWidth || tid.y >= gHeight)
+        return;
+
+    gVmDepthResolvedOut[tid.xy] = gVmDepthMsIn.Load(int2(tid.xy), 0);
+}
+
+// --- PASS 8B: Fullscreen Triangle Blit for MSAA / sRGB / BGRA / Non-UAV RTV Writeback ---
+Texture2D<float4> gCopySrcTex : register(t0);
+
+struct VsOutCopy
+{
+    float4 pos : SV_Position;
+    float2 uv  : TEXCOORD0;
+};
+
+VsOutCopy VS_FullscreenTri(uint vid : SV_VertexID)
+{
+    VsOutCopy o;
+    o.uv  = float2((vid << 1) & 2, vid & 2);
+    o.pos = float4(o.uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    return o;
+}
+
+float4 PS_CopyFinal(VsOutCopy input) : SV_Target
+{
+    int2 px = int2(input.pos.xy);
+    return gCopySrcTex.Load(int3(px, 0));
 }

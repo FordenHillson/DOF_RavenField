@@ -73,6 +73,12 @@ float4 SanitizeColor4(float4 c)
     return (any(isnan(c)) || any(isinf(c))) ? float4(0.0, 0.0, 0.0, 0.0) : float4(clamp(c.rgb, 0.0, 64.0), saturate(c.a));
 }
 
+float3 LinearToSRGB(float3 c)
+{
+    c = max(c, 0.0);
+    return (c <= 0.0031308) ? (c * 12.92) : (1.055 * pow(c, 1.0 / 2.4) - 0.055);
+}
+
 bool IsEmptyDepth(float rawDepth)
 {
     if (gIsReversedZ > 0.5)

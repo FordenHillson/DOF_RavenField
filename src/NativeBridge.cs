@@ -9,7 +9,8 @@ namespace MWDoF
     {
         WorldDof = 1,
         ViewModelDof = 2,
-        Shutdown = 3
+        Shutdown = 3,
+        ViewModelCaptureWorld = 4
     }
 
     // Exact 160-byte (10 x float4) layout matching native/include/mwdof_api.h & shaders/MWDoF_Common.hlsli
@@ -76,6 +77,10 @@ namespace MWDoF
         public IntPtr VmColorTex;
         public IntPtr VmDepthTex;
         public IntPtr VmOutTex;
+        public IntPtr DeviceProbeTex;
+        public IntPtr DebugWorldOut;
+        public IntPtr DebugVmBeforeOut;
+        public IntPtr DebugVmAfterOut;
         public MWDoFParamsCPU Params;
     }
 
@@ -109,6 +114,11 @@ namespace MWDoF
         public uint LastErrorCode;
         public uint WorldPassCount;
         public uint VmPassCount;
+        public uint VmUsedLiveCapture;
+
+        public uint VmRtvFormat;
+        public uint VmDsvFormat;
+        public uint VmSampleCount;
         public uint Reserved;
 
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 512)]

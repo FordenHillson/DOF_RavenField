@@ -363,6 +363,10 @@ namespace MWDoF
             {
                 _controller.RequestDebugDump();
             }
+            if (GUILayout.Button("Inspect Weapon Optics", GUILayout.Height(28f)))
+            {
+                _controller.InspectActiveWeaponOptics();
+            }
             if (GUILayout.Button("Reset Active Preset", GUILayout.Height(28f)))
             {
                 DofPreset target = _config.ActivePreset.Value == DofPreset.Custom
@@ -378,9 +382,9 @@ namespace MWDoF
             string telemetry =
                 $"GPU Adapter: {st.GpuName}\n" +
                 $"Shaders Ready: {(st.ShadersReady == 1 ? "YES" : "NO")} | Source: {(st.UsedExternalShaders == 1 ? "External shaders/" : "Embedded")} | Reloads: {st.ReloadCount}\n" +
-                $"Dispatches: World={st.WorldPassCount} | ViewModel={st.VmPassCount}\n" +
+                $"Dispatches: World={st.WorldPassCount} | ViewModel={st.VmPassCount} | LiveCapture={(st.VmUsedLiveCapture == 1 ? "YES" : "NO")} | RTV={st.VmRtvFormat} DSV={st.VmDsvFormat} MSAA={st.VmSampleCount}x\n" +
                 $"World Cam: {dbg.WorldCameraName} | Active={dbg.WorldActive} | Focus={dbg.WorldFocusDistance:F2}m (Hit={dbg.HitObjectName} {dbg.RawHitDistance:F1}m) | CoCScale={dbg.WorldCocScalePx:F1}px\n" +
-                $"ViewModel: Active={dbg.ViewModelActive} | SightMode='{dbg.SightModeName}' | Aim={dbg.AimAmount:F2} | FOV={dbg.AimFov:F1}\n" +
+                $"ViewModel: Active={dbg.ViewModelActive} | SightMode='{dbg.SightModeName}' | Aim={dbg.AimAmount:F2} | FOV={dbg.AimFov:F1} | PromotedOptics={dbg.PromotedOpticCount}\n" +
                 $"GPU Depth Histogram: Valid={gm.ValidPixels} Center={gm.CenterPixels} FarReticles={gm.FarReticlePixels}\n" +
                 $"  MinZ={gm.MinZ:F3}m | P15={gm.P15Z:F3}m | P50={gm.P50Z:F3}m | P85={gm.P85Z:F3}m | MaxZ={gm.MaxZ:F3}m | CenterZ={gm.CenterSightZ:F3}m\n" +
                 $"  Calibrated FocusZ={dbg.ViewModelFocusZ:F3}m | Slope={dbg.ViewModelNearSlope:F1} | MaxCoC={dbg.ViewModelMaxCoC:F1}px";
@@ -392,6 +396,13 @@ namespace MWDoF
 
             GUILayout.Space(6f);
             GUILayout.Box(telemetry, _telemetryStyle, GUILayout.ExpandWidth(true));
+
+            if (!string.IsNullOrEmpty(_controller.LastOpticInspectionReport))
+            {
+                GUILayout.Space(6f);
+                GUILayout.Label("Optic Inspection Report", _sectionStyle);
+                GUILayout.Box(_controller.LastOpticInspectionReport, _telemetryStyle, GUILayout.ExpandWidth(true));
+            }
         }
 
         private void DrawToggle(string label, ConfigEntry<bool> entry)

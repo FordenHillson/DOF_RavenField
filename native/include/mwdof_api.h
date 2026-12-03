@@ -19,9 +19,10 @@ extern "C" {
 #endif
 
 enum MWDoFEventId {
-    MWDOF_EVENT_WORLD_DOF     = 1,
-    MWDOF_EVENT_VIEWMODEL_DOF = 2,
-    MWDOF_EVENT_SHUTDOWN      = 3
+    MWDOF_EVENT_WORLD_DOF               = 1,
+    MWDOF_EVENT_VIEWMODEL_DOF           = 2,
+    MWDOF_EVENT_SHUTDOWN                = 3,
+    MWDOF_EVENT_VIEWMODEL_CAPTURE_WORLD = 4
 };
 
 // Exact 160-byte (10 x float4) Constant Buffer matching shaders/MWDoF_Common.hlsli
@@ -72,12 +73,16 @@ typedef struct MWDoFParamsCPU {
 
 // Dispatch descriptor passed via CommandBuffer.IssuePluginEventAndData
 typedef struct MWDoFDispatchDesc {
-    void* worldColorTex;   // ID3D11Texture2D*
-    void* worldDepthTex;   // ID3D11Texture2D*
-    void* worldOutTex;     // ID3D11Texture2D*
-    void* vmColorTex;      // ID3D11Texture2D*
-    void* vmDepthTex;      // ID3D11Texture2D*
-    void* vmOutTex;        // ID3D11Texture2D*
+    void* worldColorTex;    // ID3D11Texture2D*
+    void* worldDepthTex;    // ID3D11Texture2D*
+    void* worldOutTex;      // ID3D11Texture2D*
+    void* vmColorTex;       // ID3D11Texture2D* (optional; null => Zero-Hijack live OMGetRenderTargets mode)
+    void* vmDepthTex;       // ID3D11Texture2D* (optional; null => Zero-Hijack live OMGetRenderTargets mode)
+    void* vmOutTex;         // ID3D11Texture2D* (optional; null => Zero-Hijack live OMGetRenderTargets mode)
+    void* deviceProbeTex;   // ID3D11Texture2D* (valid Unity texture to acquire ID3D11Device* in live mode)
+    void* debugWorldOut;    // Optional ID3D11Texture2D* for Ctrl+F11 dump
+    void* debugVmBeforeOut; // Optional ID3D11Texture2D* for Ctrl+F11 dump
+    void* debugVmAfterOut;  // Optional ID3D11Texture2D* for Ctrl+F11 dump
     MWDoFParamsCPU params;
 } MWDoFDispatchDesc;
 
@@ -108,6 +113,11 @@ typedef struct MWDoFStatus {
     uint32_t lastErrorCode;
     uint32_t worldPassCount;
     uint32_t vmPassCount;
+    uint32_t vmUsedLiveCapture;
+
+    uint32_t vmRtvFormat;
+    uint32_t vmDsvFormat;
+    uint32_t vmSampleCount;
     uint32_t reserved;
 
     char     lastErrorMsg[512];

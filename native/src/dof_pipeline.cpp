@@ -120,50 +120,126 @@ DXGI_FORMAT ToUavFormat(DXGI_FORMAT texFmt) {
 }
 
 bool GpuTexture2D::Ensure(ID3D11Device* dev, uint32_t w, uint32_t h, DXGI_FORMAT fmt) {
-    if (tex && width == w && height == h && format == fmt) {
+    return EnsureTyped(dev, w, h, 1, fmt, fmt, fmt, 0);
+}
+
+bool GpuTexture2D::EnsureTyped(ID3D11Device* dev,
+                               uint32_t w,
+                               uint32_t h,
+                               uint32_t samples,
+                               DXGI_FORMAT texFmt,
+                               DXGI_FORMAT srvFmt,
+                               DXGI_FORMAT uavFmt,
+                               UINT extraBindFlags) {
+    if (samples == 0) samples = 1;
+    if (tex && width == w && height == h && sampleCount == samples &&
+        format == texFmt && srvFormat == srvFmt && uavFormat == uavFmt) {
         return true;
     }
     Release();
+
+    UINT bindFlags = extraBindFlags;
+    if (srvFmt != DXGI_FORMAT_UNKNOWN) bindFlags |= D3D11_BIND_SHADER_RESOURCE;
+    if (uavFmt != DXGI_FORMAT_UNKNOWN && samples == 1) bindFlags |= D3D11_BIND_UNORDERED_ACCESS;
 
     D3D11_TEXTURE2D_DESC desc = {};
     desc.Width              = w;
     desc.Height             = h;
     desc.MipLevels          = 1;
     desc.ArraySize          = 1;
-    desc.Format             = fmt;
-    desc.SampleDesc.Count   = 1;
+    desc.Format             = texFmt;
+    desc.SampleDesc.Count   = samples;
     desc.SampleDesc.Quality = 0;
     desc.Usage              = D3D11_USAGE_DEFAULT;
-    desc.BindFlags          = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    desc.BindFlags          = bindFlags;
 
     if (FAILED(dev->CreateTexture2D(&desc, nullptr, &tex)) || !tex) {
         Release();
         return false;
     }
 
-    D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
-    srvDesc.Format                    = fmt;
-    srvDesc.ViewDimension             = D3D11_SRV_DIMENSION_TEXTURE2D;
-    srvDesc.Texture2D.MostDetailedMip = 0;
-    srvDesc.Texture2D.MipLevels       = 1;
-    if (FAILED(dev->CreateShaderResourceView(tex, &srvDesc, &srv)) || !srv) {
-        Release();
-        return false;
+    if (srvFmt != DXGI_FORMAT_UNKNOWN) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
+        srvDesc.Format = srvFmt;
+        if (samples > 1) {
+            srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS;
+        } else {
+            srvDesc.ViewDimension             = D3D11_SRV_DIMENSION_TEXTURE2D;
+            srvDesc.Texture2D.MostDetailedMip = 0;
+            srvDesc.Texture2D.MipLevels       = 1;
+        }
+        if (FAILED(dev->CreateShaderResourceView(tex, &srvDesc, &srv)) || !srv) {
+            Release();
+            return false;
+        }
     }
 
-    D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {};
-    uavDesc.Format             = fmt;
-    uavDesc.ViewDimension      = D3D11_UAV_DIMENSION_TEXTURE2D;
-    uavDesc.Texture2D.MipSlice = 0;
-    if (FAILED(dev->CreateUnorderedAccessView(tex, &uavDesc, &uav)) || !uav) {
-        Release();
-        return false;
+    if (uavFmt != DXGI_FORMAT_UNKNOWN && samples == 1) {
+        D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {};
+        uavDesc.Format             = uavFmt;
+        uavDesc.ViewDimension      = D3D11_UAV_DIMENSION_TEXTURE2D;
+        uavDesc.Texture2D.MipSlice = 0;
+        if (FAILED(dev->CreateUnorderedAccessView(tex, &uavDesc, &uav)) || !uav) {
+            Release();
+            return false;
+        }
     }
 
-    width = w;
-    height = h;
-    format = fmt;
+    width       = w;
+    height      = h;
+    sampleCount = samples;
+    format      = texFmt;
+    srvFormat   = srvFmt;
+    uavFormat   = uavFmt;
     return true;
+}
+
+DXGI_FORMAT ToTypelessColorFormat(DXGI_FORMAT texFmt) {
+    switch (texFmt) {
+        case DXGI_FORMAT_R8G8B8A8_UNORM:
+        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+            return DXGI_FORMAT_R8G8B8A8_TYPELESS;
+        case DXGI_FORMAT_B8G8R8A8_UNORM:
+        case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+            return DXGI_FORMAT_B8G8R8A8_TYPELESS;
+        case DXGI_FORMAT_R16G16B16A16_FLOAT:
+        case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+            return DXGI_FORMAT_R16G16B16A16_TYPELESS;
+        case DXGI_FORMAT_R10G10B10A2_UNORM:
+        case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+            return DXGI_FORMAT_R10G10B10A2_TYPELESS;
+        default:
+            return texFmt;
+    }
+}
+
+DXGI_FORMAT ToResolveColorFormat(DXGI_FORMAT texFmt) {
+    switch (texFmt) {
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+            return DXGI_FORMAT_R8G8B8A8_UNORM;
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+            return DXGI_FORMAT_B8G8R8A8_UNORM;
+        case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+            return DXGI_FORMAT_R16G16B16A16_FLOAT;
+        case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+            return DXGI_FORMAT_R10G10B10A2_UNORM;
+        default:
+            return texFmt;
+    }
+}
+
+bool IsSrgbFormat(DXGI_FORMAT fmt) {
+    return fmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
+           fmt == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+}
+
+bool SupportsTypedUav(ID3D11Device* dev, DXGI_FORMAT fmt) {
+    if (!dev) return false;
+    UINT support = 0;
+    if (FAILED(dev->CheckFormatSupport(fmt, &support))) return false;
+    return (support & D3D11_FORMAT_SUPPORT_TYPED_UNORDERED_ACCESS_VIEW) != 0;
 }
 
 MWDoFEngine& MWDoFEngine::Instance() {
@@ -198,6 +274,11 @@ void MWDoFEngine::GetStatus(MWDoFStatus* outStatus) {
     outStatus->lastErrorCode       = m_lastErrorCode;
     outStatus->worldPassCount      = m_worldPassCount;
     outStatus->vmPassCount         = m_vmPassCount;
+    outStatus->vmUsedLiveCapture   = m_vmUsedLiveCapture;
+    outStatus->vmRtvFormat         = m_vmRtvFormat;
+    outStatus->vmDsvFormat         = m_vmDsvFormat;
+    outStatus->vmSampleCount       = m_vmSampleCount;
+    outStatus->reserved            = 0;
     strncpy(outStatus->lastErrorMsg, m_lastErrorMsg.c_str(), sizeof(outStatus->lastErrorMsg) - 1);
     strncpy(outStatus->gpuName,      m_gpuName.c_str(),      sizeof(outStatus->gpuName) - 1);
 }
@@ -340,10 +421,39 @@ bool MWDoFEngine::EnsureCommonResources() {
         m_statsHasPending[i] = false;
     }
 
+    D3D11_DEPTH_STENCIL_DESC dsDesc = {};
+    dsDesc.DepthEnable    = FALSE;
+    dsDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+    dsDesc.DepthFunc      = D3D11_COMPARISON_ALWAYS;
+    dsDesc.StencilEnable  = FALSE;
+    if (FAILED(m_device->CreateDepthStencilState(&dsDesc, &m_noDepthStencilState))) {
+        SetError(26, "Failed to create no-depth-stencil state.");
+        return false;
+    }
+
+    D3D11_BLEND_DESC blDesc = {};
+    blDesc.AlphaToCoverageEnable                 = FALSE;
+    blDesc.IndependentBlendEnable                = FALSE;
+    blDesc.RenderTarget[0].BlendEnable           = FALSE;
+    blDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    if (FAILED(m_device->CreateBlendState(&blDesc, &m_opaqueBlendState))) {
+        SetError(27, "Failed to create opaque blend state.");
+        return false;
+    }
+
+    D3D11_RASTERIZER_DESC rsDesc = {};
+    rsDesc.FillMode        = D3D11_FILL_SOLID;
+    rsDesc.CullMode        = D3D11_CULL_NONE;
+    rsDesc.DepthClipEnable = FALSE;
+    if (FAILED(m_device->CreateRasterizerState(&rsDesc, &m_noCullRasterState))) {
+        SetError(28, "Failed to create no-cull rasterizer state.");
+        return false;
+    }
+
     return true;
 }
 
-bool MWDoFEngine::EnsureViewModelResources(uint32_t w, uint32_t h, DXGI_FORMAT outFmt) {
+bool MWDoFEngine::EnsureViewModelResources(uint32_t w, uint32_t h, DXGI_FORMAT outTexFmt, DXGI_FORMAT outSrvFmt, DXGI_FORMAT outUavFmt) {
     uint32_t hw = std::max(1u, DivUp(w, 2));
     uint32_t hh = std::max(1u, DivUp(h, 2));
     uint32_t tw = std::max(1u, DivUp(w, 8));
@@ -360,7 +470,7 @@ bool MWDoFEngine::EnsureViewModelResources(uint32_t w, uint32_t h, DXGI_FORMAT o
            m_vmHalfCocTex.Ensure(m_device, hw, hh, DXGI_FORMAT_R16_FLOAT) &&
            m_vmBokehTex.Ensure(m_device, hw, hh, DXGI_FORMAT_R16G16B16A16_FLOAT) &&
            m_vmFillTex.Ensure(m_device, hw, hh, DXGI_FORMAT_R16G16B16A16_FLOAT) &&
-           m_vmFinalOutTex.Ensure(m_device, w, h, outFmt);
+           m_vmFinalOutTex.EnsureTyped(m_device, w, h, 1, outTexFmt, outSrvFmt, outUavFmt, 0);
 }
 
 bool MWDoFEngine::EnsureWorldResources(uint32_t w, uint32_t h, DXGI_FORMAT outFmt) {
@@ -589,6 +699,110 @@ void MWDoFEngine::DecodeHistogramAndStore(const uint32_t* data, float farCutoff)
     m_metrics = m;
 }
 
+bool MWDoFEngine::BlitTextureToRtv(ID3D11ShaderResourceView* srcSrv, ID3D11RenderTargetView* dstRtv, uint32_t w, uint32_t h) {
+    if (!srcSrv || !dstRtv || !m_ctx) return false;
+    const ShaderSet& sh = m_shaders.GetActive();
+    if (!sh.vsFullscreenTri || !sh.psCopyFinal) return false;
+
+    ID3D11VertexShader* prevVs = nullptr;
+    ID3D11ClassInstance* vsCi[8] = {};
+    UINT vsCiCnt = 8;
+    m_ctx->VSGetShader(&prevVs, vsCi, &vsCiCnt);
+
+    ID3D11PixelShader* prevPs = nullptr;
+    ID3D11ClassInstance* psCi[8] = {};
+    UINT psCiCnt = 8;
+    m_ctx->PSGetShader(&prevPs, psCi, &psCiCnt);
+
+    ID3D11ShaderResourceView* prevPsSrv = nullptr;
+    m_ctx->PSGetShaderResources(0, 1, &prevPsSrv);
+
+    ID3D11InputLayout* prevIl = nullptr;
+    m_ctx->IAGetInputLayout(&prevIl);
+
+    D3D11_PRIMITIVE_TOPOLOGY prevTopo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    m_ctx->IAGetPrimitiveTopology(&prevTopo);
+
+    ID3D11RasterizerState* prevRs = nullptr;
+    m_ctx->RSGetState(&prevRs);
+
+    UINT numVp = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    D3D11_VIEWPORT prevVps[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {};
+    m_ctx->RSGetViewports(&numVp, prevVps);
+
+    ID3D11BlendState* prevBlend = nullptr;
+    FLOAT prevBlendFac[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    UINT prevSampleMask = 0xFFFFFFFFu;
+    m_ctx->OMGetBlendState(&prevBlend, prevBlendFac, &prevSampleMask);
+
+    ID3D11DepthStencilState* prevDss = nullptr;
+    UINT prevStencilRef = 0;
+    m_ctx->OMGetDepthStencilState(&prevDss, &prevStencilRef);
+
+    D3D11_VIEWPORT vp = {};
+    vp.TopLeftX = 0.0f;
+    vp.TopLeftY = 0.0f;
+    vp.Width    = static_cast<float>(w);
+    vp.Height   = static_cast<float>(h);
+    vp.MinDepth = 0.0f;
+    vp.MaxDepth = 1.0f;
+
+    ID3D11ShaderResourceView* nullSrv = nullptr;
+    ID3D11RenderTargetView*   nullRtv = nullptr;
+
+    m_ctx->OMSetRenderTargets(1, &dstRtv, nullptr);
+    m_ctx->RSSetViewports(1, &vp);
+    m_ctx->RSSetState(m_noCullRasterState);
+    m_ctx->OMSetBlendState(m_opaqueBlendState, nullptr, 0xFFFFFFFFu);
+    m_ctx->OMSetDepthStencilState(m_noDepthStencilState, 0);
+    m_ctx->IASetInputLayout(nullptr);
+    m_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    m_ctx->VSSetShader(sh.vsFullscreenTri, nullptr, 0);
+    m_ctx->PSSetShader(sh.psCopyFinal, nullptr, 0);
+    m_ctx->PSSetShaderResources(0, 1, &srcSrv);
+    m_ctx->Draw(3, 0);
+
+    m_ctx->PSSetShaderResources(0, 1, &nullSrv);
+    m_ctx->OMSetRenderTargets(1, &nullRtv, nullptr);
+
+    m_ctx->OMSetDepthStencilState(prevDss, prevStencilRef);
+    m_ctx->OMSetBlendState(prevBlend, prevBlendFac, prevSampleMask);
+    if (numVp > 0) m_ctx->RSSetViewports(numVp, prevVps);
+    m_ctx->RSSetState(prevRs);
+    m_ctx->IASetPrimitiveTopology(prevTopo);
+    m_ctx->IASetInputLayout(prevIl);
+    m_ctx->PSSetShaderResources(0, 1, &prevPsSrv);
+    m_ctx->PSSetShader(prevPs, psCi, psCiCnt);
+    m_ctx->VSSetShader(prevVs, vsCi, vsCiCnt);
+
+    SafeRelease(prevDss);
+    SafeRelease(prevBlend);
+    SafeRelease(prevRs);
+    SafeRelease(prevIl);
+    SafeRelease(prevPsSrv);
+    SafeRelease(prevPs);
+    SafeRelease(prevVs);
+    for (UINT i = 0; i < psCiCnt; ++i) SafeRelease(psCi[i]);
+    for (UINT i = 0; i < vsCiCnt; ++i) SafeRelease(vsCi[i]);
+    return true;
+}
+
+bool MWDoFEngine::BlitTextureToDebugTex(ID3D11ShaderResourceView* srcSrv, ID3D11Texture2D* dstTex) {
+    if (!srcSrv || !dstTex || !m_device) return false;
+    D3D11_TEXTURE2D_DESC d = {};
+    dstTex->GetDesc(&d);
+    if ((d.BindFlags & D3D11_BIND_RENDER_TARGET) == 0 || d.Width == 0 || d.Height == 0) {
+        return false;
+    }
+    ID3D11RenderTargetView* rtv = nullptr;
+    if (FAILED(m_device->CreateRenderTargetView(dstTex, nullptr, &rtv)) || !rtv) {
+        return false;
+    }
+    bool ok = BlitTextureToRtv(srcSrv, rtv, d.Width, d.Height);
+    rtv->Release();
+    return ok;
+}
+
 int MWDoFEngine::Execute(int eventId, const MWDoFDispatchDesc* desc, bool syncReadback) {
     if (eventId == MWDOF_EVENT_SHUTDOWN) {
         ShutdownOnRenderThread();
@@ -599,9 +813,13 @@ int MWDoFEngine::Execute(int eventId, const MWDoFDispatchDesc* desc, bool syncRe
         return -1;
     }
 
-    ID3D11Texture2D* probeTex = (eventId == MWDOF_EVENT_WORLD_DOF)
-        ? static_cast<ID3D11Texture2D*>(desc->worldColorTex)
-        : static_cast<ID3D11Texture2D*>(desc->vmColorTex);
+    ID3D11Texture2D* probeTex = nullptr;
+    if (eventId == MWDOF_EVENT_WORLD_DOF) {
+        probeTex = static_cast<ID3D11Texture2D*>(desc->worldColorTex ? desc->worldColorTex : desc->deviceProbeTex);
+    } else {
+        probeTex = static_cast<ID3D11Texture2D*>(
+            desc->vmColorTex ? desc->vmColorTex : (desc->worldColorTex ? desc->worldColorTex : desc->deviceProbeTex));
+    }
 
     if (!EnsureDeviceFromTexture(probeTex)) {
         return -2;
@@ -611,40 +829,251 @@ int MWDoFEngine::Execute(int eventId, const MWDoFDispatchDesc* desc, bool syncRe
 
     if (eventId == MWDOF_EVENT_WORLD_DOF) {
         return ExecuteWorldPass(*desc);
+    } else if (eventId == MWDOF_EVENT_VIEWMODEL_CAPTURE_WORLD) {
+        return ExecuteViewModelCaptureWorld(stateGuard.savedRtvs[0]);
     } else if (eventId == MWDOF_EVENT_VIEWMODEL_DOF) {
-        return ExecuteViewModelPass(*desc, syncReadback);
+        return ExecuteViewModelPass(*desc, syncReadback, stateGuard.savedRtvs[0], stateGuard.savedDsv);
     }
     return -3;
 }
 
-int MWDoFEngine::ExecuteViewModelPass(const MWDoFDispatchDesc& desc, bool syncReadback) {
-    auto* worldSnapTex = static_cast<ID3D11Texture2D*>(desc.worldColorTex);
-    auto* vmColorTex   = static_cast<ID3D11Texture2D*>(desc.vmColorTex);
-    auto* vmDepthTex   = static_cast<ID3D11Texture2D*>(desc.vmDepthTex);
-    auto* vmOutTex     = static_cast<ID3D11Texture2D*>(desc.vmOutTex);
-
-    if (!worldSnapTex || !vmColorTex || !vmDepthTex || !vmOutTex) {
-        SetError(40, "Missing required ViewModel D3D11 texture pointer.");
-        return -40;
+int MWDoFEngine::ExecuteViewModelCaptureWorld(ID3D11RenderTargetView* savedRtv0) {
+    m_vmWorldSnapValid = false;
+    if (!savedRtv0) {
+        return 0;
     }
 
-    D3D11_TEXTURE2D_DESC outDesc = {};
-    vmOutTex->GetDesc(&outDesc);
-    uint32_t w = outDesc.Width;
-    uint32_t h = outDesc.Height;
-    if (w == 0 || h == 0) return -41;
+    ID3D11Resource* res = nullptr;
+    savedRtv0->GetResource(&res);
+    if (!res) return 0;
 
-    DXGI_FORMAT outUavFmt = ToUavFormat(outDesc.Format);
-    if (!EnsureViewModelResources(w, h, outUavFmt)) {
-        SetError(42, "Failed to allocate ViewModel intermediate textures.");
-        return -42;
+    ID3D11Texture2D* rtvTex = nullptr;
+    HRESULT hr = res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&rtvTex));
+    res->Release();
+    if (FAILED(hr) || !rtvTex) {
+        return 0;
     }
 
-    ID3D11ShaderResourceView* worldSnapSrv = GetOrCreateSrv(worldSnapTex, false);
-    ID3D11ShaderResourceView* vmColorSrv   = GetOrCreateSrv(vmColorTex, false);
-    ID3D11ShaderResourceView* vmDepthSrv   = GetOrCreateDepthSrvWithCopy(vmDepthTex, m_vmDepthCopy);
-    if (!worldSnapSrv || !vmColorSrv || !vmDepthSrv) {
-        return -43;
+    D3D11_TEXTURE2D_DESC rtvDesc = {};
+    rtvTex->GetDesc(&rtvDesc);
+    D3D11_RENDER_TARGET_VIEW_DESC rtvViewDesc = {};
+    savedRtv0->GetDesc(&rtvViewDesc);
+    DXGI_FORMAT viewFmt = (rtvViewDesc.Format != DXGI_FORMAT_UNKNOWN) ? rtvViewDesc.Format : rtvDesc.Format;
+
+    if (rtvDesc.Width == 0 || rtvDesc.Height == 0) {
+        rtvTex->Release();
+        return 0;
+    }
+
+    DXGI_FORMAT typelessFmt = ToTypelessColorFormat(rtvDesc.Format);
+    DXGI_FORMAT srvFmt      = ToSrvFormat(viewFmt, false);
+    if (!m_vmWorldSnapTex.EnsureTyped(m_device, rtvDesc.Width, rtvDesc.Height, 1, typelessFmt, srvFmt, DXGI_FORMAT_UNKNOWN, 0)) {
+        rtvTex->Release();
+        SetError(39, "Failed to allocate live world snapshot texture.");
+        return -39;
+    }
+
+    if (rtvDesc.SampleDesc.Count > 1) {
+        DXGI_FORMAT resolveFmt = ToResolveColorFormat(viewFmt);
+        m_ctx->ResolveSubresource(m_vmWorldSnapTex.tex, 0, rtvTex, 0, resolveFmt);
+    } else {
+        m_ctx->CopyResource(m_vmWorldSnapTex.tex, rtvTex);
+    }
+
+    m_vmWorldSnapValid  = true;
+    m_vmWorldSnapW      = rtvDesc.Width;
+    m_vmWorldSnapH      = rtvDesc.Height;
+    m_vmWorldSnapSrcFmt = viewFmt;
+
+    rtvTex->Release();
+    return 0;
+}
+
+int MWDoFEngine::ExecuteViewModelPass(const MWDoFDispatchDesc& desc,
+                                      bool syncReadback,
+                                      ID3D11RenderTargetView* savedRtv0,
+                                      ID3D11DepthStencilView* savedDsv) {
+    bool liveMode = (desc.vmColorTex == nullptr || desc.vmDepthTex == nullptr || desc.vmOutTex == nullptr);
+
+    ID3D11Texture2D* liveRtvTex = nullptr;
+    ID3D11Texture2D* liveDsvTex = nullptr;
+    D3D11_TEXTURE2D_DESC rtvDesc = {};
+    D3D11_TEXTURE2D_DESC dsvDesc = {};
+    DXGI_FORMAT rtvViewFmt = DXGI_FORMAT_UNKNOWN;
+
+    auto releaseLiveRefs = [&]() {
+        SafeRelease(liveRtvTex);
+        SafeRelease(liveDsvTex);
+    };
+
+    ID3D11ShaderResourceView* worldSnapSrv = nullptr;
+    ID3D11ShaderResourceView* vmColorSrv   = nullptr;
+    ID3D11ShaderResourceView* vmDepthSrv   = nullptr;
+    ID3D11Texture2D*          explicitOutTex = nullptr;
+
+    uint32_t w = 0;
+    uint32_t h = 0;
+    bool     canCopyBack = false;
+    DXGI_FORMAT finalTexFmt = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    DXGI_FORMAT finalSrvFmt = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    DXGI_FORMAT finalUavFmt = DXGI_FORMAT_R16G16B16A16_FLOAT;
+
+    if (liveMode) {
+        if (!savedRtv0 || !savedDsv) {
+            m_vmWorldSnapValid = false;
+            return 0;
+        }
+
+        ID3D11Resource* rRes = nullptr;
+        savedRtv0->GetResource(&rRes);
+        if (rRes) {
+            rRes->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&liveRtvTex));
+            rRes->Release();
+        }
+        ID3D11Resource* dRes = nullptr;
+        savedDsv->GetResource(&dRes);
+        if (dRes) {
+            dRes->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&liveDsvTex));
+            dRes->Release();
+        }
+
+        if (!liveRtvTex || !liveDsvTex) {
+            releaseLiveRefs();
+            m_vmWorldSnapValid = false;
+            return 0;
+        }
+
+        liveRtvTex->GetDesc(&rtvDesc);
+        liveDsvTex->GetDesc(&dsvDesc);
+        D3D11_RENDER_TARGET_VIEW_DESC rtvViewDesc = {};
+        savedRtv0->GetDesc(&rtvViewDesc);
+        rtvViewFmt = (rtvViewDesc.Format != DXGI_FORMAT_UNKNOWN) ? rtvViewDesc.Format : rtvDesc.Format;
+
+        w = rtvDesc.Width;
+        h = rtvDesc.Height;
+        if (w == 0 || h == 0 || dsvDesc.Width != w || dsvDesc.Height != h) {
+            releaseLiveRefs();
+            m_vmWorldSnapValid = false;
+            return 0;
+        }
+
+        {
+            SrwGuard lock(m_mutex);
+            m_vmUsedLiveCapture = 1;
+            m_vmRtvFormat       = static_cast<uint32_t>(rtvViewFmt);
+            m_vmDsvFormat       = static_cast<uint32_t>(dsvDesc.Format);
+            m_vmSampleCount     = rtvDesc.SampleDesc.Count;
+        }
+
+        if (m_vmWorldSnapValid && m_vmWorldSnapW == w && m_vmWorldSnapH == h && m_vmWorldSnapTex.srv) {
+            worldSnapSrv = m_vmWorldSnapTex.srv;
+        } else if (desc.worldColorTex) {
+            worldSnapSrv = GetOrCreateSrv(static_cast<ID3D11Texture2D*>(desc.worldColorTex), false);
+        }
+        if (!worldSnapSrv) {
+            releaseLiveRefs();
+            m_vmWorldSnapValid = false;
+            return 0;
+        }
+
+        // Capture live ForwardOpaque ViewModel color from RTV[0] without touching DSV/Stencil
+        DXGI_FORMAT colorTypeless = ToTypelessColorFormat(rtvDesc.Format);
+        DXGI_FORMAT colorSrvFmt   = ToSrvFormat(rtvViewFmt, false);
+        if (!m_vmColorCopy.EnsureTyped(m_device, w, h, 1, colorTypeless, colorSrvFmt, DXGI_FORMAT_UNKNOWN, 0)) {
+            releaseLiveRefs();
+            m_vmWorldSnapValid = false;
+            SetError(44, "Failed to allocate live ViewModel color copy.");
+            return -44;
+        }
+        if (rtvDesc.SampleDesc.Count > 1) {
+            m_ctx->ResolveSubresource(m_vmColorCopy.tex, 0, liveRtvTex, 0, ToResolveColorFormat(rtvViewFmt));
+        } else {
+            m_ctx->CopyResource(m_vmColorCopy.tex, liveRtvTex);
+        }
+        vmColorSrv = m_vmColorCopy.srv;
+
+        DXGI_FORMAT targetUav = ToUavFormat(rtvViewFmt);
+        canCopyBack = (rtvDesc.SampleDesc.Count == 1) &&
+                      !IsSrgbFormat(rtvViewFmt) &&
+                      SupportsTypedUav(m_device, targetUav) &&
+                      (rtvDesc.Format == ToTypelessColorFormat(rtvDesc.Format) || targetUav == rtvViewFmt);
+        if (canCopyBack) {
+            finalTexFmt = ToTypelessColorFormat(rtvDesc.Format);
+            finalSrvFmt = ToSrvFormat(rtvViewFmt, false);
+            finalUavFmt = targetUav;
+        } else {
+            finalTexFmt = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            finalSrvFmt = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            finalUavFmt = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        }
+
+        if (!EnsureViewModelResources(w, h, finalTexFmt, finalSrvFmt, finalUavFmt)) {
+            releaseLiveRefs();
+            m_vmWorldSnapValid = false;
+            SetError(42, "Failed to allocate ViewModel intermediate textures.");
+            return -42;
+        }
+
+        // Resolve/copy depth WITHOUT modifying liveDsvTex or its 8-bit Stencil!
+        if (dsvDesc.SampleDesc.Count > 1) {
+            DXGI_FORMAT msTypeless = ToTypelessDepthFormat(dsvDesc.Format);
+            DXGI_FORMAT msSrvFmt   = ToSrvFormat(dsvDesc.Format, true);
+            if (!m_vmDepthMsCopy.EnsureTyped(m_device, w, h, dsvDesc.SampleDesc.Count, msTypeless, msSrvFmt, DXGI_FORMAT_UNKNOWN, 0) ||
+                !m_vmDepthResolved.Ensure(m_device, w, h, DXGI_FORMAT_R32_FLOAT)) {
+                releaseLiveRefs();
+                m_vmWorldSnapValid = false;
+                SetError(45, "Failed to allocate MSAA depth resolve textures.");
+                return -45;
+            }
+            m_ctx->CopyResource(m_vmDepthMsCopy.tex, liveDsvTex);
+            vmDepthSrv = m_vmDepthResolved.srv;
+        } else {
+            vmDepthSrv = GetOrCreateDepthSrvWithCopy(liveDsvTex, m_vmDepthCopy);
+        }
+
+        if (!vmColorSrv || !vmDepthSrv) {
+            releaseLiveRefs();
+            m_vmWorldSnapValid = false;
+            return -43;
+        }
+    } else {
+        auto* worldSnapTex = static_cast<ID3D11Texture2D*>(desc.worldColorTex);
+        auto* vmColorTex   = static_cast<ID3D11Texture2D*>(desc.vmColorTex);
+        auto* vmDepthTex   = static_cast<ID3D11Texture2D*>(desc.vmDepthTex);
+        explicitOutTex     = static_cast<ID3D11Texture2D*>(desc.vmOutTex);
+
+        if (!worldSnapTex || !vmColorTex || !vmDepthTex || !explicitOutTex) {
+            SetError(40, "Missing required ViewModel D3D11 texture pointer.");
+            return -40;
+        }
+
+        D3D11_TEXTURE2D_DESC outDesc = {};
+        explicitOutTex->GetDesc(&outDesc);
+        w = outDesc.Width;
+        h = outDesc.Height;
+        if (w == 0 || h == 0) return -41;
+
+        {
+            SrwGuard lock(m_mutex);
+            m_vmUsedLiveCapture = 0;
+            m_vmRtvFormat       = static_cast<uint32_t>(outDesc.Format);
+            m_vmDsvFormat       = 0;
+            m_vmSampleCount     = outDesc.SampleDesc.Count;
+        }
+
+        DXGI_FORMAT outUavFmt = ToUavFormat(outDesc.Format);
+        if (!EnsureViewModelResources(w, h, outUavFmt, outUavFmt, outUavFmt)) {
+            SetError(42, "Failed to allocate ViewModel intermediate textures.");
+            return -42;
+        }
+
+        worldSnapSrv = GetOrCreateSrv(worldSnapTex, false);
+        vmColorSrv   = GetOrCreateSrv(vmColorTex, false);
+        vmDepthSrv   = GetOrCreateDepthSrvWithCopy(vmDepthTex, m_vmDepthCopy);
+        if (!worldSnapSrv || !vmColorSrv || !vmDepthSrv) {
+            return -43;
+        }
+        canCopyBack = true;
     }
 
     MWDoFParamsCPU params = desc.params;
@@ -665,6 +1094,16 @@ int MWDoFEngine::ExecuteViewModelPass(const MWDoFDispatchDesc& desc, bool syncRe
     ID3D11SamplerState* samplers[2] = { m_linearClamp, m_pointClamp };
     m_ctx->CSSetConstantBuffers(0, 1, &m_cbuffer);
     m_ctx->CSSetSamplers(0, 2, samplers);
+
+    // If MSAA depth, resolve subsample 0 into single-sample R32_FLOAT before Pass 0
+    if (liveMode && dsvDesc.SampleDesc.Count > 1 && sh.csVmResolveDepthMs) {
+        UnbindCsSlots(m_ctx);
+        m_ctx->CSSetShader(sh.csVmResolveDepthMs, nullptr, 0);
+        m_ctx->CSSetShaderResources(0, 1, &m_vmDepthMsCopy.srv);
+        m_ctx->CSSetUnorderedAccessViews(0, 1, &m_vmDepthResolved.uav, nullptr);
+        m_ctx->Dispatch(DivUp(w, 8), DivUp(h, 8), 1);
+        UnbindCsSlots(m_ctx);
+    }
 
     // --- Pass 0: GPU 64-bin Linear Depth Histogram (Zero-stall double-buffered readback) ---
     {
@@ -764,8 +1203,27 @@ int MWDoFEngine::ExecuteViewModelPass(const MWDoFDispatchDesc& desc, bool syncRe
         UnbindCsSlots(m_ctx);
     }
 
-    // Copy finished composite into Unity's output texture (safe even when vmOutTex == vmColorTex or sRGB!)
-    m_ctx->CopyResource(vmOutTex, m_vmFinalOutTex.tex);
+    // Write composite back into Unity's live RTV or explicit output texture (leaving DSV/Stencil untouched!)
+    if (liveMode) {
+        if (canCopyBack) {
+            m_ctx->CopyResource(liveRtvTex, m_vmFinalOutTex.tex);
+        } else {
+            BlitTextureToRtv(m_vmFinalOutTex.srv, savedRtv0, w, h);
+        }
+        if (desc.debugWorldOut) {
+            BlitTextureToDebugTex(worldSnapSrv, static_cast<ID3D11Texture2D*>(desc.debugWorldOut));
+        }
+        if (desc.debugVmBeforeOut) {
+            BlitTextureToDebugTex(vmColorSrv, static_cast<ID3D11Texture2D*>(desc.debugVmBeforeOut));
+        }
+        if (desc.debugVmAfterOut) {
+            BlitTextureToDebugTex(m_vmFinalOutTex.srv, static_cast<ID3D11Texture2D*>(desc.debugVmAfterOut));
+        }
+        releaseLiveRefs();
+        m_vmWorldSnapValid = false;
+    } else {
+        m_ctx->CopyResource(explicitOutTex, m_vmFinalOutTex.tex);
+    }
 
     {
         SrwGuard lock(m_mutex);
@@ -908,6 +1366,11 @@ void MWDoFEngine::ReleaseAllResources() {
     ClearSrvCache();
     m_vmDepthCopy.Release();
     m_worldDepthCopy.Release();
+    m_vmWorldSnapTex.Release();
+    m_vmColorCopy.Release();
+    m_vmDepthMsCopy.Release();
+    m_vmDepthResolved.Release();
+    m_vmWorldSnapValid = false;
 
     m_vmCocTex.Release();
     m_vmTileTex.Release();
@@ -939,6 +1402,9 @@ void MWDoFEngine::ReleaseAllResources() {
     SafeRelease(m_cbuffer);
     SafeRelease(m_linearClamp);
     SafeRelease(m_pointClamp);
+    SafeRelease(m_noDepthStencilState);
+    SafeRelease(m_opaqueBlendState);
+    SafeRelease(m_noCullRasterState);
 
     m_shaders.Shutdown();
 

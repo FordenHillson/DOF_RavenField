@@ -11,5 +11,6 @@
     <Compile Include="..\..\src\OpticalModel.cs" Link="OpticalModel.cs" />
     <Compile Include="..\..\src\MWDofPresets.cs" Link="MWDofPresets.cs" />
     <Compile Include="..\..\src\NativeBridge.cs" Link="NativeBridge.cs" />
+    <Compile Include="..\..\src\OpticShaderClassifier.cs" Link="OpticShaderClassifier.cs" />
   </ItemGroup>
 </Project>

@@ -39,6 +39,7 @@ namespace MWDoF
         public float ViewModelNearSlope;
         public float ViewModelMaxCoC;
         public float PerWeaponFocusOffset;
+        public int PromotedOpticCount;
 
         public MWDoFVmDepthMetrics GpuMetrics;
         public MWDoFStatus NativeStatus;
@@ -76,6 +77,7 @@ namespace MWDoF
         public string CurrentWeaponName => _currentWeaponName;
         public string ToastMessage { get; private set; }
         public float ToastExpireTime { get; private set; }
+        public string LastOpticInspectionReport { get; private set; } = string.Empty;
 
         public void Initialize(MWDofConfig config, ManualLogSource log, MWDofMenuUi menuUi)
         {
@@ -146,7 +148,36 @@ namespace MWDoF
         public void RequestDebugDump()
         {
             _rig?.RequestDebugDump();
+            InspectActiveWeaponOptics(showToast: false);
             ShowToast("MWDoF: Saved debug_dump/*.bmp", 2.2f);
+        }
+
+        public string InspectActiveWeaponOptics(bool showToast = true)
+        {
+            if (_weaponAnalyzer == null) return "Analyzer unavailable.";
+            var entries = _weaponAnalyzer.InspectionEntries;
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine($"Weapon='{_currentWeaponName}' SightMode='{_weaponAnalyzer.ActiveSightModeName}' Holo={_weaponAnalyzer.HasHoloOrRedDotOptic} Promoted={_rig?.PromotedOpticCount ?? 0}");
+            if (entries.Count == 0)
+            {
+                sb.AppendLine("  (No transparent, promoted, or special optic materials detected)");
+            }
+            else
+            {
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    OpticInspectionEntry e = entries[i];
+                    sb.AppendLine($"  [{e.Kind}] GO='{e.GameObjectName}' Mat='{e.MaterialName}' Sh='{e.ShaderName}' RQ={e.OriginalQueue}->{e.ActiveQueue} Passes={e.PassCount} RT={e.HasRenderTexture}");
+                }
+            }
+            string report = sb.ToString().TrimEnd();
+            LastOpticInspectionReport = report;
+            _log?.LogInfo($"[MWDoF OpticInspector]\n{report}");
+            if (showToast)
+            {
+                ShowToast($"Inspected {entries.Count} optic materials (logged)", 2.2f);
+            }
+            return report;
         }
 
         private void LateUpdate()
@@ -307,7 +338,7 @@ namespace MWDoF
                     ViewModelActive = enableVm,
                     WorldParams = worldParams,
                     VmParams = vmParams,
-                    OpaquePipLenses = _weaponAnalyzer.OpaquePipLensRenderers
+                    OpaqueOpticMaterials = _weaponAnalyzer.OpaqueOpticMaterials
                 };
 
                 _rig.PrepareFrame(worldCam, vmCam, rigParams);
@@ -344,6 +375,7 @@ namespace MWDoF
                 ViewModelNearSlope = _smoothed.ViewModelNearSlope,
                 ViewModelMaxCoC = _smoothed.ViewModelMaxCoC,
                 PerWeaponFocusOffset = perWeaponOffset,
+                PromotedOpticCount = _rig.PromotedOpticCount,
                 GpuMetrics = gpuMetrics,
                 NativeStatus = NativeBridge.GetStatus()
             };
@@ -455,7 +487,7 @@ namespace MWDoF
             }
 
             int sightModeIdx = hasWeapon ? GetWeaponSightModeIndex(activeWeapon) : -1;
-            _weaponAnalyzer.InspectWeapon(activeWeapon, sightModeIdx);
+            _weaponAnalyzer.InspectWeapon(activeWeapon, sightModeIdx, _rig != null ? (Func<Material, int>)_rig.GetOriginalRenderQueue : null);
 
             bool hasScopeObj = hasWeapon && activeWeapon.configuration != null && activeWeapon.configuration.scopeAimObject != null;
             bool showScopeObj = hasWeapon && GetWeaponShowScopeObject(activeWeapon);

@@ -130,6 +130,51 @@ namespace MWDoF.Tests
             Assert(dzHold == 20f && dzMove == 22.0f, "Relative deadzone suppresses jitter while tracking real focus shifts");
             Assert(OpticalModel.Clamp(float.NaN, 1f, 10f) == 1f, "Clamp guards against NaN");
 
+            // 7. Universal Optic Shader & Queue Promotion Classifier
+            Assert(OpticShaderClassifier.ClassifyMaterial("Custom/ParallaxScope", "T34_Scope", "Render Texture", 2000, true, false, false)
+                   == OpticMaterialKind.PromotedOpaquePipLens,
+                "Custom/ParallaxScope at RQ=2000 with _RenderTexture promoted");
+            Assert(OpticShaderClassifier.ClassifyMaterial("Custom/ParallaxScope", "Malcolm", "Lens", 2500, true, false, false)
+                   == OpticMaterialKind.PromotedOpaquePipLens,
+                "Custom/ParallaxScope at RQ=2500 promoted (<= 2500 boundary)");
+            Assert(OpticShaderClassifier.ClassifyMaterial("Custom/LeMParallaxScope", "warner swasey", "Scope", 2000, true, false, false)
+                   == OpticMaterialKind.PromotedOpaquePipLens,
+                "Custom/LeMParallaxScope at RQ=2000 promoted");
+            Assert(OpticShaderClassifier.ClassifyMaterial("Simon Mercuzot/Scope", "RPG28", "CS_LR4_GLASS", 0, true, false, false)
+                   == OpticMaterialKind.PromotedOpaquePipLens,
+                "Simon Mercuzot/Scope with customRQ=0 promoted so both zoom and reticle passes render");
+            Assert(OpticShaderClassifier.ClassifyMaterial("Simon Mercuzot/Scope", "acog2", "Scope_Glass", 3000, true, false, false)
+                   == OpticMaterialKind.NativeTransparent,
+                "Simon Mercuzot/Scope at RQ=3000 stays NativeTransparent");
+            Assert(OpticShaderClassifier.ClassifyMaterial("HUD/Portal", "HUD Glass 2", "Sight_glass", 3000, false, false, false)
+                   == OpticMaterialKind.NativeTransparent,
+                "HUD/Portal at RQ=3000 stays NativeTransparent");
+            Assert(OpticShaderClassifier.ClassifyMaterial("HUD/Portal", "HUD Glass 2", "Sight_glass", 2000, false, false, false)
+                   == OpticMaterialKind.PromotedOpaqueOpticShader,
+                "HUD/Portal forced to RQ<=2500 gets promoted");
+            Assert(OpticShaderClassifier.IsHoloOrRedDotMaterial("HUD/Additive", "Holo Sight2") &&
+                   OpticShaderClassifier.IsHoloOrRedDotMaterial("HUD/Light", "KAR98 SCope material") &&
+                   OpticShaderClassifier.IsHoloOrRedDotMaterial("Simon Mercuzot/RedDot", "HOLO 2", true),
+                "Holo/RedDot detector covers HUD/Additive, HUD/Light, and Simon Mercuzot/RedDot");
+            Assert(OpticShaderClassifier.ClassifyMaterial("Standard", "m16a4acogrec", "ACOG", 2450, false, false, false)
+                   == OpticMaterialKind.PromotedOpaqueReticle,
+                "Cutout Standard reticle m16a4acogrec (RQ=2450) promoted");
+            Assert(OpticShaderClassifier.ClassifyMaterial("Standard", "T_RPG_28_Reticle 1", "28", 2000, false, false, false)
+                   == OpticMaterialKind.PromotedOpaqueReticle,
+                "Opaque Standard dedicated reticle T_RPG_28_Reticle promoted");
+            Assert(OpticShaderClassifier.ClassifyMaterial("Standard", "LR4 BLACK", "RPG28_scope", 2000, false, true, false)
+                   == OpticMaterialKind.OpaqueGunBody,
+                "Body-shared metal scope tube NOT promoted (keeps MW2019 bokeh blur)");
+            Assert(OpticShaderClassifier.ClassifyMaterial("Unlit/Color", "Scope_inside", "ACCU", 2000, false, false, false)
+                   == OpticMaterialKind.OpaqueGunBody,
+                "Opaque dark interior Scope_inside (Unlit/Color) NOT promoted");
+            Assert(OpticShaderClassifier.ClassifyMaterial("Unlit/Color", "HUD_Red", "Dot", 2000, false, false, false)
+                   == OpticMaterialKind.PromotedOpaqueReticle,
+                "Opaque Unlit/Color HUD_Red dot promoted");
+            Assert(OpticShaderClassifier.ClassifyMaterial("Custom/ParallaxScope", "ArmsReticle", "Arms", 2000, false, false, true)
+                   == OpticMaterialKind.OpaqueGunBody,
+                "Arms renderer never promoted");
+
             Console.WriteLine($"Results: {_passed} passed, {_failed} failed.");
             return _failed == 0 ? 0 : 1;
         }

@@ -17,12 +17,12 @@ namespace MWDoF
         public MWDoFParamsCPU WorldParams;
         public MWDoFParamsCPU VmParams;
 
-        public List<Renderer> OpaquePipLenses;
+        public List<Material> OpaqueOpticMaterials;
     }
 
     /// <summary>
-    /// Attached to the active World camera (fpCamera / mounted turret camera).
-    /// Runs IW8 World DoF when enabled and captures worldSnapshotRT for the isolated ViewModel pass.
+    /// Attached to the active World camera (fpCamera / mounted turret camera) only when World DoF
+    /// or fallback world snapshot capture is needed.
     /// </summary>
     internal sealed class WorldCameraBridge : MonoBehaviour
     {
@@ -46,10 +46,10 @@ namespace MWDoF
 
     /// <summary>
     /// Attached to fpViewModelCamera.
-    /// Isolates opaque weapon+arms into (vmColorRT, vmDepthRT) so IW8 ViewModel Near-Field Bokeh
-    /// runs at AfterForwardOpaque (producing true semi-transparent foreground silhouette bleeding
-    /// over worldSnapshotRT) while Unity's ForwardTransparent renders Red Dot/Holo reticles
-    /// (HUD/Portal + HUD/Additive) and PiP Scope lenses (Simon Mercuzot/Scope) 100% razor sharp!
+    /// Uses a Zero-Hijack Native Backbuffer Pipeline (BeforeForwardOpaque + AfterForwardOpaque):
+    /// never overrides SetTargetBuffers, clearFlags, allowHDR, allowMSAA, or post-render Blits.
+    /// Every shader with renderQueue > 2500 (Stencil HUD/Portal + HUD/Additive, Simon Mercuzot/Scope & RedDot,
+    /// GrabPass optics, promoted opaque-queue PiP lenses/reticles at RQ=2550) renders 100% natively!
     /// </summary>
     internal sealed class ViewModelCameraBridge : MonoBehaviour
     {
@@ -74,7 +74,7 @@ namespace MWDoF
 
         private void OnDisable()
         {
-            _owner?.ForceRestoreViewModelCamera(_cam);
+            _owner?.OnViewModelBridgeDisabled(_cam);
         }
     }
 
@@ -86,6 +86,7 @@ namespace MWDoF
         private IntPtr _vmDescPtr = IntPtr.Zero;
 
         private CommandBuffer _cbWorldExec;
+        private CommandBuffer _cbVmBeforeOpaque;
         private CommandBuffer _cbVmAfterOpaque;
 
         private Camera _boundWorldCam;
@@ -95,29 +96,31 @@ namespace MWDoF
         private ViewModelCameraBridge _vmBridge;
         private bool _vmCbAttached;
 
-        // Managed RenderTextures owned by the rig
+        // Tiny valid GPU texture used strictly to resolve ID3D11Device* on Frame 1 in Zero-Hijack live mode
+        private Texture2D _deviceProbeTex;
+        private IntPtr _deviceProbePtr = IntPtr.Zero;
+
+        // Managed RenderTextures owned by the rig (World DoF + optional fallback + Ctrl+F11 debug dumps)
         private RenderTexture _worldOutRT;
         private RenderTexture _worldSnapshotRT;
-        private RenderTexture _vmColorRT;      // Combined ARGBHalf + 24-bit Depth + 8-bit Stencil (D24_UNORM_S8_UINT)!
-        private RenderTexture _vmOpaqueCopyRT; // Copy of ForwardOpaque color before DoF composite
+        private RenderTexture _debugWorldDumpRT;
         private RenderTexture _debugVmBeforeRT;
+        private RenderTexture _debugVmAfterRT;
 
         private bool _dumpRequested;
+        private bool _dumpArmedThisFrame;
         private bool _loggedCamDiagnostics;
 
         // Per-frame runtime state passed from Controller -> Camera callbacks
         private RenderRigFrameParams _frameParams;
+        private bool _needWorldSnapshotFallback;
         private bool _hasWorldSnapshotThisFrame;
         private int _worldSnapshotFrame = -1;
-        private RenderTexture _lastWorldDest;
-        private bool _vmRedirectedThisFrame;
 
-        // Saved ViewModel camera properties restored in OnPostRender every frame
-        private CameraClearFlags _savedVmClearFlags;
-        private Color _savedVmBgColor;
-        private bool _savedVmAllowMsaa;
-        private bool _savedVmAllowHdr;
-        private readonly List<Renderer> _hiddenPipLenses = new List<Renderer>(4);
+        // Safe material renderQueue promotion (<= 2500 -> 2550) with guaranteed restoration
+        private readonly Dictionary<Material, int> _promotedMaterials = new Dictionary<Material, int>(16);
+        private readonly List<Material> _tempRestoreKeys = new List<Material>(16);
+        private readonly HashSet<Material> _desiredPromotedSet = new HashSet<Material>();
 
         private bool _loggedReady;
         private bool _loggedNativeError;
@@ -126,8 +129,29 @@ namespace MWDoF
         public string BoundWorldCameraName => _boundWorldCam != null ? _boundWorldCam.name : "None";
         public bool WorldPassActive => _frameParams.WorldActive && _boundWorldCam != null;
         public bool ViewModelPassActive => _frameParams.ViewModelActive && _boundVmCam != null;
-        public int ActiveWidth => _worldSnapshotRT != null ? _worldSnapshotRT.width : Screen.width;
-        public int ActiveHeight => _worldSnapshotRT != null ? _worldSnapshotRT.height : Screen.height;
+        public int PromotedOpticCount => _promotedMaterials.Count;
+
+        public int ActiveWidth
+        {
+            get
+            {
+                if (_boundVmCam != null && _boundVmCam.pixelWidth > 0) return _boundVmCam.pixelWidth;
+                if (_boundWorldCam != null && _boundWorldCam.pixelWidth > 0) return _boundWorldCam.pixelWidth;
+                if (_worldSnapshotRT != null) return _worldSnapshotRT.width;
+                return Screen.width;
+            }
+        }
+
+        public int ActiveHeight
+        {
+            get
+            {
+                if (_boundVmCam != null && _boundVmCam.pixelHeight > 0) return _boundVmCam.pixelHeight;
+                if (_boundWorldCam != null && _boundWorldCam.pixelHeight > 0) return _boundWorldCam.pixelHeight;
+                if (_worldSnapshotRT != null) return _worldSnapshotRT.height;
+                return Screen.height;
+            }
+        }
 
         public MWDofRenderRig(ManualLogSource log)
         {
@@ -135,27 +159,44 @@ namespace MWDoF
             _worldDescPtr = Marshal.AllocHGlobal(Marshal.SizeOf<MWDoFDispatchDesc>());
             _vmDescPtr = Marshal.AllocHGlobal(Marshal.SizeOf<MWDoFDispatchDesc>());
             _cbWorldExec = new CommandBuffer { name = "MWDoF_WorldExec" };
+            _cbVmBeforeOpaque = new CommandBuffer { name = "MWDoF_ViewModelCaptureWorld" };
             _cbVmAfterOpaque = new CommandBuffer { name = "MWDoF_ViewModelAfterOpaque" };
+        }
+
+        public int GetOriginalRenderQueue(Material mat)
+        {
+            if (mat == null) return -1;
+            return _promotedMaterials.TryGetValue(mat, out int origRq) ? origRq : mat.renderQueue;
         }
 
         public bool EnsureInitialized()
         {
-            if (NativeBridge.EnsureLoaded(out string pluginDir))
+            if (!NativeBridge.EnsureLoaded(out string pluginDir))
             {
-                if (!_loggedReady)
+                if (!_loggedNativeError)
                 {
-                    _loggedReady = true;
-                    _log.LogInfo($"[MWDoF] Native D3D11 Compute Bridge ready (dir: {pluginDir}).");
+                    _loggedNativeError = true;
+                    _log.LogError($"[MWDoF] {NativeBridge.LoadError}");
                 }
-                return true;
+                return false;
             }
 
-            if (!_loggedNativeError)
+            if (_deviceProbeTex == null)
             {
-                _loggedNativeError = true;
-                _log.LogError($"[MWDoF] {NativeBridge.LoadError}");
+                _deviceProbeTex = new Texture2D(4, 4, TextureFormat.RGBA32, false, false)
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                _deviceProbeTex.Apply(false, true);
+                _deviceProbePtr = _deviceProbeTex.GetNativeTexturePtr();
             }
-            return false;
+
+            if (!_loggedReady)
+            {
+                _loggedReady = true;
+                _log.LogInfo($"[MWDoF] Native D3D11 Compute Bridge ready (Zero-Hijack mode, dir: {pluginDir}).");
+            }
+            return true;
         }
 
         public void PrepareFrame(Camera worldCam, Camera vmCam, in RenderRigFrameParams frameParams)
@@ -168,7 +209,12 @@ namespace MWDoF
 
             _frameParams = frameParams;
 
-            bool needWorldHook = worldCam != null && worldCam.enabled && (frameParams.WorldActive || frameParams.ViewModelActive);
+            bool needVmHook = vmCam != null && vmCam.enabled && vmCam.gameObject.activeInHierarchy && frameParams.ViewModelActive;
+            _needWorldSnapshotFallback = needVmHook &&
+                vmCam.clearFlags != CameraClearFlags.Depth &&
+                vmCam.clearFlags != CameraClearFlags.Nothing;
+
+            bool needWorldHook = worldCam != null && worldCam.enabled && (frameParams.WorldActive || _needWorldSnapshotFallback);
             if (needWorldHook)
             {
                 if (worldCam != _boundWorldCam)
@@ -187,9 +233,9 @@ namespace MWDoF
             else if (_worldBridge != null && _worldBridge.enabled)
             {
                 _worldBridge.enabled = false;
+                _hasWorldSnapshotThisFrame = false;
             }
 
-            bool needVmHook = vmCam != null && vmCam.enabled && vmCam.gameObject.activeInHierarchy && frameParams.ViewModelActive;
             if (needVmHook)
             {
                 if (vmCam != _boundVmCam)
@@ -200,14 +246,7 @@ namespace MWDoF
                 {
                     _vmBridge.enabled = true;
                 }
-                // MUST disable allowHDR BEFORE Camera.Render() starts so Unity 2020.3 (Gamma)
-                // renders ForwardOpaque DIRECTLY into _vmColorRT (ARGBHalf + D24S8 Stencil)
-                // instead of allocating a separate internal temp HDR RT!
-                if (_boundVmCam != null && _boundVmCam.allowHDR)
-                {
-                    _savedVmAllowHdr = true;
-                    _boundVmCam.allowHDR = false;
-                }
+                SyncPromotedOpticMaterials(frameParams.OpaqueOpticMaterials);
             }
             else
             {
@@ -215,12 +254,8 @@ namespace MWDoF
                 {
                     _vmBridge.enabled = false;
                 }
-                ForceRestoreViewModelCamera(_boundVmCam);
-                if (_boundVmCam != null && _savedVmAllowHdr)
-                {
-                    _boundVmCam.allowHDR = true;
-                }
-                DetachVmCommandBuffer();
+                DetachVmCommandBuffers();
+                RestoreAllPromotedMaterials();
             }
         }
 
@@ -234,6 +269,7 @@ namespace MWDoF
         {
             _frameParams.WorldActive = false;
             _frameParams.ViewModelActive = false;
+            _needWorldSnapshotFallback = false;
             _hasWorldSnapshotThisFrame = false;
 
             if (_worldBridge != null && _worldBridge.enabled)
@@ -244,19 +280,18 @@ namespace MWDoF
             {
                 _vmBridge.enabled = false;
             }
-            ForceRestoreViewModelCamera(_boundVmCam);
-            DetachVmCommandBuffer();
+            DetachVmCommandBuffers();
+            RestoreAllPromotedMaterials();
         }
 
         internal void HandleWorldRenderImage(RenderTexture source, RenderTexture destination)
         {
-            if (source == null || !IsReady || (!_frameParams.WorldActive && !_frameParams.ViewModelActive))
+            if (source == null || !IsReady || (!_frameParams.WorldActive && !_needWorldSnapshotFallback))
             {
                 Graphics.Blit(source, destination);
                 return;
             }
 
-            _lastWorldDest = destination;
             RenderTexture worldFinal = source;
 
             if (_frameParams.WorldActive)
@@ -273,8 +308,6 @@ namespace MWDoF
                     p.NearClip = _boundWorldCam != null ? _boundWorldCam.nearClipPlane : 0.1f;
                     p.FarClip = _boundWorldCam != null ? _boundWorldCam.farClipPlane : 1000f;
                     p.IsReversedZ = SystemInfo.usesReversedZBuffer ? 1f : 0f;
-                    // When ViewModel pass is ALSO active this frame, let ViewModel composite apply DebugMode
-                    // (except CoC heatmap / TileGrid if World is actively blurring) so split-screen doesn't double-apply!
                     if (_frameParams.ViewModelActive && p.DebugMode == (uint)DebugVisualizerMode.ViewModelMaskDepth)
                     {
                         p.DebugMode = 0u;
@@ -285,6 +318,7 @@ namespace MWDoF
                         WorldColorTex = source.GetNativeTexturePtr(),
                         WorldDepthTex = depthTex.GetNativeTexturePtr(),
                         WorldOutTex = _worldOutRT.GetNativeTexturePtr(),
+                        DeviceProbeTex = _deviceProbePtr,
                         Params = p
                     };
 
@@ -299,7 +333,7 @@ namespace MWDoF
                 }
             }
 
-            if (_frameParams.ViewModelActive)
+            if (_needWorldSnapshotFallback)
             {
                 EnsureRenderTexture(ref _worldSnapshotRT, worldFinal.width, worldFinal.height, 0, RenderTextureFormat.ARGBHalf, false);
                 if (worldFinal.format == RenderTextureFormat.ARGBHalf && worldFinal.antiAliasing == 1)
@@ -323,71 +357,40 @@ namespace MWDoF
 
         internal void HandleViewModelPreCull(Camera vmCam)
         {
-            _vmRedirectedThisFrame = false;
+            _dumpArmedThisFrame = false;
             if (vmCam == null || vmCam != _boundVmCam || !IsReady || !_frameParams.ViewModelActive)
             {
-                DetachVmCommandBuffer();
+                DetachVmCommandBuffers();
                 return;
             }
 
-            if (!_hasWorldSnapshotThisFrame || _worldSnapshotRT == null || _worldSnapshotFrame != Time.frameCount)
-            {
-                DetachVmCommandBuffer();
-                return;
-            }
-
-            int w = _worldSnapshotRT.width;
-            int h = _worldSnapshotRT.height;
+            int w = vmCam.pixelWidth > 0 ? vmCam.pixelWidth : Screen.width;
+            int h = vmCam.pixelHeight > 0 ? vmCam.pixelHeight : Screen.height;
             if (w <= 0 || h <= 0)
             {
-                DetachVmCommandBuffer();
+                DetachVmCommandBuffers();
                 return;
             }
 
-            // Combined ARGBHalf + 24-bit Depth + 8-bit STENCIL (D24_UNORM_S8_UINT):
-            // Using SetTargetBuffers (keeping vmCam.targetTexture == null!) keeps fpViewModelCamera in Unity's
-            // Screen Camera loop (right after fpCamera), while depth=24 on ARGBHalf gives full 8-bit Stencil
-            // for HUD/Portal + HUD/Additive/Light Red Dots & Holo sights!
-            EnsureRenderTexture(ref _vmColorRT, w, h, 24, RenderTextureFormat.ARGBHalf, false);
-            EnsureRenderTexture(ref _vmOpaqueCopyRT, w, h, 0, RenderTextureFormat.ARGBHalf, false);
-
-            IntPtr snapPtr = _worldSnapshotRT.GetNativeTexturePtr();
-            IntPtr vmOpaquePtr = _vmOpaqueCopyRT.GetNativeTexturePtr();
-            IntPtr vmOutPtr = _vmColorRT.GetNativeTexturePtr();
-            IntPtr vmDepPtr = _vmColorRT.GetNativeDepthBufferPtr();
-            if (snapPtr == IntPtr.Zero || vmOpaquePtr == IntPtr.Zero || vmOutPtr == IntPtr.Zero || vmDepPtr == IntPtr.Zero)
+            IntPtr fallbackWorldPtr = IntPtr.Zero;
+            if (_needWorldSnapshotFallback && _hasWorldSnapshotThisFrame &&
+                _worldSnapshotRT != null && _worldSnapshotFrame == Time.frameCount)
             {
-                DetachVmCommandBuffer();
-                return;
+                fallbackWorldPtr = _worldSnapshotRT.GetNativeTexturePtr();
             }
 
-            _savedVmClearFlags = vmCam.clearFlags;
-            _savedVmBgColor = vmCam.backgroundColor;
-            _savedVmAllowMsaa = vmCam.allowMSAA;
-
-            vmCam.allowHDR = false;
-            vmCam.allowMSAA = false;
-            vmCam.clearFlags = CameraClearFlags.SolidColor;
-            vmCam.backgroundColor = new Color(0f, 0f, 0f, 0f);
-            vmCam.SetTargetBuffers(_vmColorRT.colorBuffer, _vmColorRT.depthBuffer);
-            _vmRedirectedThisFrame = true;
-
-            // Hide any rare Opaque PiP scope lens quads during ForwardOpaque so they aren't blurred;
-            // we redraw them razor-sharp right after our AfterForwardOpaque ViewModel DoF composite!
-            // (Standard Simon Mercuzot/Scope lenses are QUEUE=Transparent so they already render after AfterForwardOpaque.)
-            _hiddenPipLenses.Clear();
-            List<Renderer> opaqueLenses = _frameParams.OpaquePipLenses;
-            if (opaqueLenses != null)
+            IntPtr dbgWorldPtr = IntPtr.Zero;
+            IntPtr dbgBeforePtr = IntPtr.Zero;
+            IntPtr dbgAfterPtr = IntPtr.Zero;
+            if (_dumpRequested)
             {
-                for (int i = 0; i < opaqueLenses.Count; i++)
-                {
-                    Renderer r = opaqueLenses[i];
-                    if (r != null && r.enabled && r.gameObject.activeInHierarchy)
-                    {
-                        r.enabled = false;
-                        _hiddenPipLenses.Add(r);
-                    }
-                }
+                EnsureRenderTexture(ref _debugWorldDumpRT, w, h, 0, RenderTextureFormat.ARGBHalf, false);
+                EnsureRenderTexture(ref _debugVmBeforeRT, w, h, 0, RenderTextureFormat.ARGBHalf, false);
+                EnsureRenderTexture(ref _debugVmAfterRT, w, h, 0, RenderTextureFormat.ARGBHalf, false);
+                dbgWorldPtr = _debugWorldDumpRT.GetNativeTexturePtr();
+                dbgBeforePtr = _debugVmBeforeRT.GetNativeTexturePtr();
+                dbgAfterPtr = _debugVmAfterRT.GetNativeTexturePtr();
+                _dumpArmedThisFrame = true;
             }
 
             MWDoFParamsCPU p = _frameParams.VmParams;
@@ -399,29 +402,31 @@ namespace MWDoF
 
             var desc = new MWDoFDispatchDesc
             {
-                WorldColorTex = snapPtr,
-                VmColorTex = vmOpaquePtr,
-                VmDepthTex = vmDepPtr,
-                VmOutTex = vmOutPtr,
+                WorldColorTex = fallbackWorldPtr,
+                VmColorTex = IntPtr.Zero,
+                VmDepthTex = IntPtr.Zero,
+                VmOutTex = IntPtr.Zero,
+                DeviceProbeTex = _deviceProbePtr,
+                DebugWorldOut = dbgWorldPtr,
+                DebugVmBeforeOut = dbgBeforePtr,
+                DebugVmAfterOut = dbgAfterPtr,
                 Params = p
             };
             Marshal.StructureToPtr(desc, _vmDescPtr, false);
 
-            // Build AfterForwardOpaque CommandBuffer:
-            // 1) Blit(CurrentActive -> _vmOpaqueCopyRT) captures the ACTUAL rendered ForwardOpaque gun color!
-            // 2) Execute all 8 ViewModel IW8 Compute Passes -> reads (_worldSnapshotRT, _vmOpaqueCopyRT, D24S8 depth)
-            //    and writes (World + BlurredOpaqueWeapon) into _vmColorRT while keeping D24S8 8-bit Stencil intact!
-            // 3) SetRenderTarget(_vmColorRT.colorBuffer, _vmColorRT.depthBuffer) binds BOTH color AND 8-bit Stencil
-            //    so ForwardTransparent renders HUD/Portal + HUD/Additive Red Dots & Simon Mercuzot/Scope PiP razor sharp!
+            // Zero-Hijack Native Pipeline:
+            // 1) BeforeForwardOpaque: bind CameraTarget and snapshot live World RTV[0] -> m_vmWorldSnapTex.
+            // 2) ForwardOpaque (RQ <= 2500): Unity renders opaque gun+arms natively onto live RTV+D24S8.
+            // 3) AfterForwardOpaque: native D3D11 reads live RTV[0] + DSV (leaving 8-bit Stencil untouched!),
+            //    computes 8 IW8 passes, and writes composite back into live RTV[0].
+            // 4) ForwardTransparent (RQ > 2500): Unity renders promoted optics (2550) & all transparent
+            //    reticles/portals/scopes (3000+) 100% natively!
+            _cbVmBeforeOpaque.Clear();
+            _cbVmBeforeOpaque.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
+            _cbVmBeforeOpaque.IssuePluginEventAndData(NativeBridge.RenderEventFunc, (int)MWDoFEventId.ViewModelCaptureWorld, _vmDescPtr);
+
             _cbVmAfterOpaque.Clear();
-            _cbVmAfterOpaque.Blit(BuiltinRenderTextureType.CurrentActive, _vmOpaqueCopyRT);
-            if (_dumpRequested)
-            {
-                EnsureRenderTexture(ref _debugVmBeforeRT, w, h, 0, RenderTextureFormat.ARGBHalf, false);
-                _cbVmAfterOpaque.CopyTexture(_vmOpaqueCopyRT, _debugVmBeforeRT);
-            }
             _cbVmAfterOpaque.IssuePluginEventAndData(NativeBridge.RenderEventFunc, (int)MWDoFEventId.ViewModelDof, _vmDescPtr);
-            _cbVmAfterOpaque.SetRenderTarget(_vmColorRT.colorBuffer, _vmColorRT.depthBuffer);
 
             if (!_loggedCamDiagnostics)
             {
@@ -429,52 +434,88 @@ namespace MWDoF
                 LogCameraDiagnostics(vmCam);
             }
 
-            for (int i = 0; i < _hiddenPipLenses.Count; i++)
-            {
-                Renderer lens = _hiddenPipLenses[i];
-                if (lens == null) continue;
-                Material[] mats = lens.sharedMaterials;
-                if (mats == null) continue;
-                for (int sub = 0; sub < mats.Length; sub++)
-                {
-                    if (mats[sub] != null)
-                    {
-                        _cbVmAfterOpaque.DrawRenderer(lens, mats[sub], sub, 0);
-                    }
-                }
-            }
-
-            AttachVmCommandBuffer(vmCam);
+            AttachVmCommandBuffers(vmCam);
         }
 
         internal void HandleViewModelPostRender(Camera vmCam)
         {
-            if (!_vmRedirectedThisFrame || vmCam == null)
-            {
-                RestoreHiddenPipLenses();
-                return;
-            }
-
-            RestoreHiddenPipLenses();
-            DetachVmCommandBuffer();
-
-            // Detach SetTargetBuffers so Graphics.Blit targets the actual screen backbuffer (or _lastWorldDest)
-            vmCam.targetTexture = null;
-            vmCam.clearFlags = _savedVmClearFlags;
-            vmCam.backgroundColor = _savedVmBgColor;
-            vmCam.allowMSAA = _savedVmAllowMsaa;
-            _vmRedirectedThisFrame = false;
-
-            if (_vmColorRT != null)
-            {
-                Graphics.Blit(_vmColorRT, _lastWorldDest);
-            }
-
-            if (_dumpRequested)
+            if (_dumpRequested && _dumpArmedThisFrame)
             {
                 _dumpRequested = false;
-                SaveDebugDumpFrames();
+                _dumpArmedThisFrame = false;
+                SaveDebugDumpFrames(vmCam);
             }
+        }
+
+        internal void OnViewModelBridgeDisabled(Camera vmCam)
+        {
+            DetachVmCommandBuffers();
+            RestoreAllPromotedMaterials();
+        }
+
+        private void SyncPromotedOpticMaterials(List<Material> desired)
+        {
+            _desiredPromotedSet.Clear();
+            if (desired != null)
+            {
+                for (int i = 0; i < desired.Count; i++)
+                {
+                    Material mat = desired[i];
+                    if (mat != null)
+                    {
+                        _desiredPromotedSet.Add(mat);
+                    }
+                }
+            }
+
+            if (_promotedMaterials.Count > 0)
+            {
+                _tempRestoreKeys.Clear();
+                foreach (var kv in _promotedMaterials)
+                {
+                    Material mat = kv.Key;
+                    if (mat == null || !_desiredPromotedSet.Contains(mat))
+                    {
+                        _tempRestoreKeys.Add(mat);
+                    }
+                }
+                for (int i = 0; i < _tempRestoreKeys.Count; i++)
+                {
+                    Material mat = _tempRestoreKeys[i];
+                    if (mat != null && _promotedMaterials.TryGetValue(mat, out int origRq))
+                    {
+                        mat.renderQueue = origRq;
+                    }
+                    _promotedMaterials.Remove(mat);
+                }
+                _tempRestoreKeys.Clear();
+            }
+
+            foreach (Material mat in _desiredPromotedSet)
+            {
+                if (!_promotedMaterials.ContainsKey(mat))
+                {
+                    _promotedMaterials[mat] = mat.renderQueue;
+                }
+                if (mat.renderQueue != OpticShaderClassifier.PromotedOpticRenderQueue)
+                {
+                    mat.renderQueue = OpticShaderClassifier.PromotedOpticRenderQueue;
+                }
+            }
+            _desiredPromotedSet.Clear();
+        }
+
+        private void RestoreAllPromotedMaterials()
+        {
+            if (_promotedMaterials.Count == 0) return;
+            foreach (var kv in _promotedMaterials)
+            {
+                if (kv.Key != null)
+                {
+                    kv.Key.renderQueue = kv.Value;
+                }
+            }
+            _promotedMaterials.Clear();
         }
 
         private void LogCameraDiagnostics(Camera vmCam)
@@ -485,12 +526,12 @@ namespace MWDoF
                 MWDoFVmDepthMetrics gm = NativeBridge.GetVmDepthMetrics();
                 MWDoFStatus st = NativeBridge.GetStatus();
                 _log.LogInfo(
-                    $"[MWDoF Diag] ColorSpace={QualitySettings.activeColorSpace} AA={QualitySettings.antiAliasing} RevZ={SystemInfo.usesReversedZBuffer}\n" +
-                    $"  WorldCam={(wc != null ? wc.name : "null")} path={(wc != null ? wc.actualRenderingPath.ToString() : "?")} hdr={(wc != null && wc.allowHDR)} msaa={(wc != null && wc.allowMSAA)} clear={(wc != null ? wc.clearFlags.ToString() : "?")} depth={(wc != null ? wc.depth : -1)} near={(wc != null ? wc.nearClipPlane : 0)} far={(wc != null ? wc.farClipPlane : 0)} snapFmt={(_worldSnapshotRT != null ? _worldSnapshotRT.format.ToString() : "null")}\n" +
-                    $"  VmCam={(vmCam != null ? vmCam.name : "null")} path={(vmCam != null ? vmCam.actualRenderingPath.ToString() : "?")} hdr={(vmCam != null && vmCam.allowHDR)} msaa={_savedVmAllowMsaa} origClear={_savedVmClearFlags} depth={(vmCam != null ? vmCam.depth : -1)} near={(vmCam != null ? vmCam.nearClipPlane : 0)} far={(vmCam != null ? vmCam.farClipPlane : 0)} cull={(vmCam != null ? vmCam.cullingMask.ToString("X") : "0")} cbCount={(vmCam != null ? vmCam.commandBufferCount : 0)}\n" +
+                    $"[MWDoF Diag] ColorSpace={QualitySettings.activeColorSpace} AA={QualitySettings.antiAliasing} RevZ={SystemInfo.usesReversedZBuffer} PromotedOptics={_promotedMaterials.Count}\n" +
+                    $"  WorldCam={(wc != null ? wc.name : "null")} hooked={(_worldBridge != null && _worldBridge.enabled)} hdr={(wc != null && wc.allowHDR)} msaa={(wc != null && wc.allowMSAA)}\n" +
+                    $"  VmCam={(vmCam != null ? vmCam.name : "null")} path={(vmCam != null ? vmCam.actualRenderingPath.ToString() : "?")} hdr={(vmCam != null && vmCam.allowHDR)} msaa={(vmCam != null && vmCam.allowMSAA)} clear={(vmCam != null ? vmCam.clearFlags.ToString() : "?")} depth={(vmCam != null ? vmCam.depth : -1)} near={(vmCam != null ? vmCam.nearClipPlane : 0)} far={(vmCam != null ? vmCam.farClipPlane : 0)}\n" +
                     $"  VmParams: focusZ={_frameParams.VmParams.VmFocusZ:F3} minZ={_frameParams.VmParams.VmMinZ:F3} maxZ={_frameParams.VmParams.VmMaxZ:F3} slope={_frameParams.VmParams.VmNearSlope:F1} maxCoc={_frameParams.VmParams.MaxNearCoC:F1} nearStr={_frameParams.VmParams.NearStrength:F2}\n" +
                     $"  GpuMetrics: valid={gm.ValidPixels} center={gm.CenterPixels} farRet={gm.FarReticlePixels} minZ={gm.MinZ:F3} p50={gm.P50Z:F3} p85={gm.P85Z:F3} maxZ={gm.MaxZ:F3} centerZ={gm.CenterSightZ:F3}\n" +
-                    $"  NativeStatus: ready={st.ShadersReady} ext={st.UsedExternalShaders} err={st.LastErrorCode} '{st.LastErrorMsg}' vmPasses={st.VmPassCount} worldPasses={st.WorldPassCount}");
+                    $"  NativeStatus: ready={st.ShadersReady} ext={st.UsedExternalShaders} live={st.VmUsedLiveCapture} rtvFmt={st.VmRtvFormat} dsvFmt={st.VmDsvFormat} samples={st.VmSampleCount} err={st.LastErrorCode} '{st.LastErrorMsg}' vmPasses={st.VmPassCount} worldPasses={st.WorldPassCount}");
             }
             catch (Exception ex)
             {
@@ -498,7 +539,7 @@ namespace MWDoF
             }
         }
 
-        private void SaveDebugDumpFrames()
+        private void SaveDebugDumpFrames(Camera vmCam)
         {
             try
             {
@@ -506,11 +547,11 @@ namespace MWDoF
                 string dumpDir = Path.Combine(pluginDir, "debug_dump");
                 Directory.CreateDirectory(dumpDir);
 
-                SaveRtAsRawBmp(_worldSnapshotRT, Path.Combine(dumpDir, "1_worldSnapshot.bmp"));
+                SaveRtAsRawBmp(_debugWorldDumpRT, Path.Combine(dumpDir, "1_worldSnapshot.bmp"));
                 SaveRtAsRawBmp(_debugVmBeforeRT, Path.Combine(dumpDir, "2_vmColorBeforeDoF.bmp"));
-                SaveRtAsRawBmp(_vmColorRT, Path.Combine(dumpDir, "3_vmFinalAfterDoF.bmp"));
+                SaveRtAsRawBmp(_debugVmAfterRT, Path.Combine(dumpDir, "3_vmFinalAfterDoF.bmp"));
 
-                LogCameraDiagnostics(_boundVmCam);
+                LogCameraDiagnostics(vmCam != null ? vmCam : _boundVmCam);
                 _log.LogInfo($"[MWDoF Diag] Saved 3 debug BMP frames -> {dumpDir}");
             }
             catch (Exception ex)
@@ -578,45 +619,27 @@ namespace MWDoF
             b[offset + 3] = (byte)((v >> 24) & 0xFF);
         }
 
-        internal void ForceRestoreViewModelCamera(Camera vmCam)
+        private void AttachVmCommandBuffers(Camera vmCam)
         {
-            RestoreHiddenPipLenses();
-            if (_vmRedirectedThisFrame && vmCam != null)
-            {
-                vmCam.targetTexture = null;
-                vmCam.clearFlags = _savedVmClearFlags;
-                vmCam.backgroundColor = _savedVmBgColor;
-                vmCam.allowMSAA = _savedVmAllowMsaa;
-                _vmRedirectedThisFrame = false;
-            }
-            DetachVmCommandBuffer();
-        }
-
-        private void RestoreHiddenPipLenses()
-        {
-            for (int i = 0; i < _hiddenPipLenses.Count; i++)
-            {
-                if (_hiddenPipLenses[i] != null)
-                {
-                    _hiddenPipLenses[i].enabled = true;
-                }
-            }
-            _hiddenPipLenses.Clear();
-        }
-
-        private void AttachVmCommandBuffer(Camera vmCam)
-        {
-            if (_vmCbAttached || vmCam == null || _cbVmAfterOpaque == null) return;
+            if (_vmCbAttached || vmCam == null || _cbVmBeforeOpaque == null || _cbVmAfterOpaque == null) return;
+            vmCam.AddCommandBuffer(CameraEvent.BeforeForwardOpaque, _cbVmBeforeOpaque);
             vmCam.AddCommandBuffer(CameraEvent.AfterForwardOpaque, _cbVmAfterOpaque);
             _vmCbAttached = true;
         }
 
-        private void DetachVmCommandBuffer()
+        private void DetachVmCommandBuffers()
         {
             if (!_vmCbAttached) return;
-            if (_boundVmCam != null && _cbVmAfterOpaque != null)
+            if (_boundVmCam != null)
             {
-                _boundVmCam.RemoveCommandBuffer(CameraEvent.AfterForwardOpaque, _cbVmAfterOpaque);
+                if (_cbVmBeforeOpaque != null)
+                {
+                    _boundVmCam.RemoveCommandBuffer(CameraEvent.BeforeForwardOpaque, _cbVmBeforeOpaque);
+                }
+                if (_cbVmAfterOpaque != null)
+                {
+                    _boundVmCam.RemoveCommandBuffer(CameraEvent.AfterForwardOpaque, _cbVmAfterOpaque);
+                }
             }
             _vmCbAttached = false;
         }
@@ -654,7 +677,6 @@ namespace MWDoF
             if (newVmCam == null) return;
 
             _boundVmCam = newVmCam;
-            _savedVmAllowHdr = newVmCam.allowHDR;
             _vmBridge = newVmCam.GetComponent<ViewModelCameraBridge>();
             if (_vmBridge == null)
             {
@@ -667,12 +689,8 @@ namespace MWDoF
 
         private void UnbindViewModelCamera()
         {
-            ForceRestoreViewModelCamera(_boundVmCam);
-            if (_boundVmCam != null && _savedVmAllowHdr)
-            {
-                _boundVmCam.allowHDR = true;
-            }
-            _savedVmAllowHdr = false;
+            DetachVmCommandBuffers();
+            RestoreAllPromotedMaterials();
             if (_vmBridge != null)
             {
                 _vmBridge.Bind(null, null);
@@ -730,14 +748,26 @@ namespace MWDoF
 
             ReleaseRT(ref _worldOutRT);
             ReleaseRT(ref _worldSnapshotRT);
-            ReleaseRT(ref _vmColorRT);
-            ReleaseRT(ref _vmOpaqueCopyRT);
+            ReleaseRT(ref _debugWorldDumpRT);
             ReleaseRT(ref _debugVmBeforeRT);
+            ReleaseRT(ref _debugVmAfterRT);
+
+            if (_deviceProbeTex != null)
+            {
+                UnityEngine.Object.Destroy(_deviceProbeTex);
+                _deviceProbeTex = null;
+                _deviceProbePtr = IntPtr.Zero;
+            }
 
             if (_cbWorldExec != null)
             {
                 _cbWorldExec.Dispose();
                 _cbWorldExec = null;
+            }
+            if (_cbVmBeforeOpaque != null)
+            {
+                _cbVmBeforeOpaque.Dispose();
+                _cbVmBeforeOpaque = null;
             }
             if (_cbVmAfterOpaque != null)
             {

@@ -54,6 +54,9 @@ void ShaderSet::Release() {
     SafeRelease(csVmBokeh);
     SafeRelease(csVmFloodFill);
     SafeRelease(csVmComposite);
+    SafeRelease(csVmResolveDepthMs);
+    SafeRelease(vsFullscreenTri);
+    SafeRelease(psCopyFinal);
 
     SafeRelease(csWorldCoC);
     SafeRelease(csWorldTileCoC);
@@ -87,16 +90,15 @@ bool ShaderManager::EnsureCompilerLoaded(std::string& outError) {
     return true;
 }
 
-bool ShaderManager::CompileKernel(ID3D11Device* dev,
-                                  const char* sourceData,
-                                  size_t sourceLen,
-                                  const char* sourceName,
-                                  const char* entryPoint,
-                                  const std::string& commonSource,
-                                  ID3D11ComputeShader** outCs,
-                                  std::string& outError) {
+bool ShaderManager::CompileShaderBlob(const char* sourceData,
+                                      size_t sourceLen,
+                                      const char* sourceName,
+                                      const char* entryPoint,
+                                      const char* targetProfile,
+                                      const std::string& commonSource,
+                                      ID3DBlob** outBlob,
+                                      std::string& outError) {
     MemoryIncludeHandler includeHandler(commonSource);
-    ID3DBlob* bytecode = nullptr;
     ID3DBlob* errBlob  = nullptr;
 
     UINT flags = D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_STRICTNESS;
@@ -107,14 +109,14 @@ bool ShaderManager::CompileKernel(ID3D11Device* dev,
         nullptr,
         &includeHandler,
         entryPoint,
-        "cs_5_0",
+        targetProfile,
         flags,
         0,
-        &bytecode,
+        outBlob,
         &errBlob
     );
 
-    if (FAILED(hr) || !bytecode) {
+    if (FAILED(hr) || !*outBlob) {
         std::string errMsg = std::string("HLSL compile failed [") + sourceName + ":" + entryPoint + "]: ";
         if (errBlob && errBlob->GetBufferPointer()) {
             errMsg.append(static_cast<const char*>(errBlob->GetBufferPointer()), errBlob->GetBufferSize());
@@ -125,17 +127,87 @@ bool ShaderManager::CompileKernel(ID3D11Device* dev,
         }
         outError = errMsg;
         SafeRelease(errBlob);
-        SafeRelease(bytecode);
+        SafeRelease(*outBlob);
         return false;
     }
 
     SafeRelease(errBlob);
-    hr = dev->CreateComputeShader(bytecode->GetBufferPointer(), bytecode->GetBufferSize(), nullptr, outCs);
+    return true;
+}
+
+bool ShaderManager::CompileKernel(ID3D11Device* dev,
+                                  const char* sourceData,
+                                  size_t sourceLen,
+                                  const char* sourceName,
+                                  const char* entryPoint,
+                                  const std::string& commonSource,
+                                  ID3D11ComputeShader** outCs,
+                                  std::string& outError) {
+    ID3DBlob* bytecode = nullptr;
+    if (!CompileShaderBlob(sourceData, sourceLen, sourceName, entryPoint, "cs_5_0", commonSource, &bytecode, outError)) {
+        return false;
+    }
+
+    HRESULT hr = dev->CreateComputeShader(bytecode->GetBufferPointer(), bytecode->GetBufferSize(), nullptr, outCs);
     SafeRelease(bytecode);
 
     if (FAILED(hr) || !*outCs) {
         char hex[64];
         snprintf(hex, sizeof(hex), "CreateComputeShader failed [%s:%s] HR=0x%08X",
+                 sourceName, entryPoint, static_cast<unsigned int>(hr));
+        outError = hex;
+        return false;
+    }
+
+    return true;
+}
+
+bool ShaderManager::CompileVertexShader(ID3D11Device* dev,
+                                        const char* sourceData,
+                                        size_t sourceLen,
+                                        const char* sourceName,
+                                        const char* entryPoint,
+                                        const std::string& commonSource,
+                                        ID3D11VertexShader** outVs,
+                                        std::string& outError) {
+    ID3DBlob* bytecode = nullptr;
+    if (!CompileShaderBlob(sourceData, sourceLen, sourceName, entryPoint, "vs_5_0", commonSource, &bytecode, outError)) {
+        return false;
+    }
+
+    HRESULT hr = dev->CreateVertexShader(bytecode->GetBufferPointer(), bytecode->GetBufferSize(), nullptr, outVs);
+    SafeRelease(bytecode);
+
+    if (FAILED(hr) || !*outVs) {
+        char hex[64];
+        snprintf(hex, sizeof(hex), "CreateVertexShader failed [%s:%s] HR=0x%08X",
+                 sourceName, entryPoint, static_cast<unsigned int>(hr));
+        outError = hex;
+        return false;
+    }
+
+    return true;
+}
+
+bool ShaderManager::CompilePixelShader(ID3D11Device* dev,
+                                       const char* sourceData,
+                                       size_t sourceLen,
+                                       const char* sourceName,
+                                       const char* entryPoint,
+                                       const std::string& commonSource,
+                                       ID3D11PixelShader** outPs,
+                                       std::string& outError) {
+    ID3DBlob* bytecode = nullptr;
+    if (!CompileShaderBlob(sourceData, sourceLen, sourceName, entryPoint, "ps_5_0", commonSource, &bytecode, outError)) {
+        return false;
+    }
+
+    HRESULT hr = dev->CreatePixelShader(bytecode->GetBufferPointer(), bytecode->GetBufferSize(), nullptr, outPs);
+    SafeRelease(bytecode);
+
+    if (FAILED(hr) || !*outPs) {
+        char hex[64];
+        snprintf(hex, sizeof(hex), "CreatePixelShader failed [%s:%s] HR=0x%08X",
                  sourceName, entryPoint, static_cast<unsigned int>(hr));
         outError = hex;
         return false;
@@ -193,8 +265,11 @@ bool ShaderManager::CompileAndSwap(ID3D11Device* dev, std::string& outError) {
         compileVm("CS_VmTileDilate",  &candidate.csVmTileDilate) &&
         compileVm("CS_VmPrefilter",   &candidate.csVmPrefilter)  &&
         compileVm("CS_VmBokeh",       &candidate.csVmBokeh)      &&
-        compileVm("CS_VmFloodFill",   &candidate.csVmFloodFill)  &&
-        compileVm("CS_VmComposite",   &candidate.csVmComposite)  &&
+        compileVm("CS_VmFloodFill",      &candidate.csVmFloodFill)      &&
+        compileVm("CS_VmComposite",      &candidate.csVmComposite)      &&
+        compileVm("CS_VmResolveDepthMS", &candidate.csVmResolveDepthMs) &&
+        CompileVertexShader(dev, vmSrc.data(), vmSrc.size(), "MWDoF_ViewModel.hlsl", "VS_FullscreenTri", commonSrc, &candidate.vsFullscreenTri, outError) &&
+        CompilePixelShader(dev, vmSrc.data(), vmSrc.size(), "MWDoF_ViewModel.hlsl", "PS_CopyFinal", commonSrc, &candidate.psCopyFinal, outError) &&
         compileWorld("CS_WorldCoC",       &candidate.csWorldCoC)       &&
         compileWorld("CS_WorldTileCoC",   &candidate.csWorldTileCoC)   &&
         compileWorld("CS_WorldTileDilate",&candidate.csWorldTileDilate)&&
