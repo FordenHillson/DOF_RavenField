@@ -1,0 +1,14 @@
+bin/
+obj/
+NuGet/
+.vs/
+*.user
+*.suo
+*.log
+*.dll
+*.exe
+*.pdb
+*.bmp
+native/generated/
+debug_dump/
+weapon_analysis_report.json
