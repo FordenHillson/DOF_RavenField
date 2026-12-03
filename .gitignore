@@ -12,3 +12,4 @@ NuGet/
 native/generated/
 debug_dump/
 weapon_analysis_report.json
+release/
