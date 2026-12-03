@@ -54,7 +54,7 @@ namespace MWDoF
                         ScopeWorldFocalLength = 55f,
                         ScopeWorldStrength = 0.75f,
 
-                        ReloadWorldBlurEnabled = true,
+                        ReloadWorldBlurEnabled = false,
                         ReloadFocusDistance = 1.05f,
                         ReloadAperture = 1.6f,
                         ReloadFocalLength = 78f,
@@ -118,7 +118,7 @@ namespace MWDoF
                         ScopeWorldFocalLength = 50f,
                         ScopeWorldStrength = 0.60f,
 
-                        ReloadWorldBlurEnabled = true,
+                        ReloadWorldBlurEnabled = false,
                         ReloadFocusDistance = 1.2f,
                         ReloadAperture = 2.2f,
                         ReloadFocalLength = 68f,
@@ -143,7 +143,7 @@ namespace MWDoF
                     // - Subtle Hip-Fire near-receiver softness
                     // - Crisp 100% sharp World during regular Hip/ADS gunfights
                     // - 3D PiP Scope Peripheral Outer-World Circular Bokeh (lens 100% sharp!)
-                    // - Reload Background Circular Bokeh (gun 100% sharp!)
+                    // - Reload matches Hip-Fire blur by default (with optional legacy background bokeh)
                     // - Authentic IW8 Circular Bokeh + Karis Anti-Flicker + subtle Cat's-Eye vignetting
                     return new MWDofProfile
                     {
@@ -188,7 +188,7 @@ namespace MWDoF
                         ScopeWorldFocalLength = 55f,
                         ScopeWorldStrength = 0.75f,
 
-                        ReloadWorldBlurEnabled = true,
+                        ReloadWorldBlurEnabled = false,
                         ReloadFocusDistance = 1.1f,
                         ReloadAperture = 1.6f,
                         ReloadFocalLength = 76f,

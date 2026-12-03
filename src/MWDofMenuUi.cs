@@ -303,8 +303,8 @@ namespace MWDoF
             DrawSlider("PiP Outer Focal Length (mm)", _config.PipOuterFocalLength, 24f, 180f, "F0");
 
             GUILayout.Space(8f);
-            GUILayout.Label("Reload Background Bokeh", _sectionStyle);
-            DrawToggle("Enable Reload Background Bokeh", _config.ReloadWorldBlurEnabled);
+            GUILayout.Label("Reload Blur (Default: Same as Hip-Fire)", _sectionStyle);
+            DrawToggle("Enable Legacy Reload Background Bokeh (Off = Hip-Fire Blur)", _config.ReloadWorldBlurEnabled);
             DrawSlider("Reload Strength", _config.ReloadStrength, 0f, 1f, "F2");
             DrawSlider("Reload Focus Distance (m)", _config.ReloadFocusDistance, 0.3f, 4f, "F2");
             DrawSlider("Reload Aperture (f-stop)", _config.ReloadAperture, 0.9f, 11f, "F1");

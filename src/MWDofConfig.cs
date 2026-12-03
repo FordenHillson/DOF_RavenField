@@ -147,7 +147,7 @@ namespace MWDoF
             ScopeWorldFocalLength = file.Bind("04_ScopesAndReload", "ScopeWorldFocalLength", d.ScopeWorldFocalLength, new ConfigDescription("Magnified scope World focal length (mm).", new AcceptableValueRange<float>(20f, 180f)));
             ScopeWorldStrength = file.Bind("04_ScopesAndReload", "ScopeWorldStrength", d.ScopeWorldStrength, new ConfigDescription("Magnified scope World DoF strength.", new AcceptableValueRange<float>(0f, 1f)));
 
-            ReloadWorldBlurEnabled = file.Bind("04_ScopesAndReload", "ReloadWorldBlurEnabled", d.ReloadWorldBlurEnabled, "Rack-focus onto weapon and blur background during reload (MW2019 style).");
+            ReloadWorldBlurEnabled = file.Bind("04_ScopesAndReload", "ReloadBackgroundBokeh", d.ReloadWorldBlurEnabled, "Legacy: rack-focus onto weapon and blur background during reload (OFF = blur identically to holding weapon / Hip-Fire).");
             ReloadFocusDistance = file.Bind("04_ScopesAndReload", "ReloadFocusDistance", d.ReloadFocusDistance, new ConfigDescription("Reload focus distance (m).", new AcceptableValueRange<float>(0.3f, 4f)));
             ReloadAperture = file.Bind("04_ScopesAndReload", "ReloadAperture", d.ReloadAperture, new ConfigDescription("Reload background aperture f-stop.", new AcceptableValueRange<float>(0.9f, 11f)));
             ReloadFocalLength = file.Bind("04_ScopesAndReload", "ReloadFocalLength", d.ReloadFocalLength, new ConfigDescription("Reload background focal length (mm).", new AcceptableValueRange<float>(24f, 150f)));

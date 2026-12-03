@@ -104,14 +104,48 @@ namespace MWDoF.Tests
             Assert(tAdsPip.State == DofVisualState.AdsScopePiP && tAdsPip.WorldActive && tAdsPip.ViewModelActive,
                 "Tactical/MP ADS PiP enables Peripheral Outer-World Blur and Eyepiece Rim Blur");
 
-            // 5c. Tactical MP Reload: World Bokeh ON, ViewModel OFF (gun stays crisp!)
+            // 5c. Tactical MP Reload: matches Hip-Fire blur by default (ViewModel Hip ON, World OFF!)
+            var tHip = OpticalModel.EvaluateTargets(new DofFrameInput
+            {
+                Active = true, HasWeapon = true, IsReloading = false, AimAmount = 0f,
+                Optic = OpticType.IronSight, TrackedWorldDistance = 30f
+            }, tac);
             var tReload = OpticalModel.EvaluateTargets(new DofFrameInput
             {
                 Active = true, HasWeapon = true, IsReloading = true, AimAmount = 0f,
                 Optic = OpticType.IronSight, TrackedWorldDistance = 30f
             }, tac);
-            Assert(tReload.State == DofVisualState.Reloading && tReload.WorldActive && !tReload.ViewModelActive,
-                "Tactical/MP Reload enables World Bokeh while keeping reloading weapon razor sharp");
+            Assert(tReload.State == DofVisualState.Reloading && !tReload.WorldActive && tReload.ViewModelActive &&
+                   tReload.ViewModelStrength == tHip.ViewModelStrength &&
+                   tReload.ViewModelMaxCoC == tHip.ViewModelMaxCoC &&
+                   tReload.ViewModelNearSlope == tHip.ViewModelNearSlope,
+                "Tactical/MP Reload matches Hip-Fire blur by default (ViewModel Hip ON, World OFF)");
+
+            // 5c-2. Campaign Reload matches Campaign Hip-Fire (both Hip World & Hip ViewModel ON)
+            var cHip = OpticalModel.EvaluateTargets(new DofFrameInput
+            {
+                Active = true, HasWeapon = true, IsReloading = false, AimAmount = 0f,
+                Optic = OpticType.IronSight, TrackedWorldDistance = 30f
+            }, camp);
+            var cReload = OpticalModel.EvaluateTargets(new DofFrameInput
+            {
+                Active = true, HasWeapon = true, IsReloading = true, AimAmount = 0f,
+                Optic = OpticType.IronSight, TrackedWorldDistance = 30f
+            }, camp);
+            Assert(cReload.State == DofVisualState.Reloading && cReload.WorldActive && cReload.ViewModelActive &&
+                   cReload.WorldStrength == cHip.WorldStrength && cReload.ViewModelStrength == cHip.ViewModelStrength,
+                "Campaign Reload matches Campaign Hip-Fire targets");
+
+            // 5c-3. Explicit ReloadWorldBlurEnabled = true still activates legacy reload background bokeh
+            MWDofProfile legacyReload = tac;
+            legacyReload.ReloadWorldBlurEnabled = true;
+            var tLegacyReload = OpticalModel.EvaluateTargets(new DofFrameInput
+            {
+                Active = true, HasWeapon = true, IsReloading = true, AimAmount = 0f,
+                Optic = OpticType.IronSight, TrackedWorldDistance = 30f
+            }, legacyReload);
+            Assert(tLegacyReload.State == DofVisualState.Reloading && tLegacyReload.WorldActive && !tLegacyReload.ViewModelActive,
+                "Explicit ReloadWorldBlurEnabled=true activates legacy reload background bokeh");
 
             // 5d. Campaign ADS RedDot: BOTH World Auto-Focus AND ViewModel Near-Field ON!
             var cAdsHolo = OpticalModel.EvaluateTargets(new DofFrameInput

@@ -417,21 +417,6 @@ namespace MWDoF
                 return res;
             }
 
-            // 1. Reload DoF: rack-focus onto the weapon so world melts into creamy MW2019 bokeh while gun stays sharp!
-            if (cfg.ReloadWorldBlurEnabled && input.HasWeapon && input.IsReloading && aimBlend < 0.25f)
-            {
-                res.State = DofVisualState.Reloading;
-                res.WorldActive = cfg.ReloadStrength > 0.001f;
-                res.WorldFocusDistance = Clamp(cfg.ReloadFocusDistance, 0.25f, cfg.MaxFocusDistance);
-                res.WorldAperture = cfg.ReloadAperture;
-                res.WorldFocalLength = cfg.ReloadFocalLength;
-                res.WorldStrength = Clamp01(cfg.ReloadStrength);
-                // Keep weapon crisp during reload so reload animation shines cleanly!
-                res.ViewModelActive = false;
-                res.ViewModelStrength = 0f;
-                return res;
-            }
-
             // Base Hip-Fire targets
             float hipFocus = Clamp(input.TrackedWorldDistance, cfg.MinFocusHip, cfg.MaxFocusDistance);
             float hipWorldStr = cfg.HipWorldEnabled ? Clamp01(cfg.HipWorldStrength) : 0f;
@@ -440,6 +425,38 @@ namespace MWDoF
 
             bool canUseVm = input.HasWeapon && !input.IsWeaponHidden;
             float hipVmStr = (canUseVm && cfg.HipViewModelEnabled) ? Clamp01(cfg.HipVmStrength) : 0f;
+
+            // 1. Reload DoF: matches Hip-Fire (holding weapon) by default, unless legacy ReloadWorldBlurEnabled is explicitly enabled.
+            if (input.HasWeapon && input.IsReloading && aimBlend < 0.25f)
+            {
+                res.State = DofVisualState.Reloading;
+                if (cfg.ReloadWorldBlurEnabled)
+                {
+                    res.WorldActive = cfg.ReloadStrength > 0.001f;
+                    res.WorldFocusDistance = Clamp(cfg.ReloadFocusDistance, 0.25f, cfg.MaxFocusDistance);
+                    res.WorldAperture = cfg.ReloadAperture;
+                    res.WorldFocalLength = cfg.ReloadFocalLength;
+                    res.WorldStrength = Clamp01(cfg.ReloadStrength);
+                    // Keep weapon crisp during legacy reload background bokeh
+                    res.ViewModelActive = false;
+                    res.ViewModelStrength = 0f;
+                }
+                else
+                {
+                    res.WorldActive = hipWorldStr > 0.001f;
+                    res.WorldFocusDistance = hipFocus;
+                    res.WorldAperture = hipWorldAp;
+                    res.WorldFocalLength = hipWorldFl;
+                    res.WorldStrength = hipWorldStr;
+
+                    res.ViewModelActive = hipVmStr > 0.001f;
+                    res.ViewModelStrength = hipVmStr;
+                    res.ViewModelMaxCoC = cfg.HipVmMaxCoC;
+                    res.ViewModelNearSlope = cfg.HipVmNearSlope;
+                    res.ViewModelCurvePower = cfg.AdsVmCurvePower;
+                }
+                return res;
+            }
 
             if (aimBlend <= 0.001f)
             {
